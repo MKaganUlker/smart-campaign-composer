@@ -228,7 +228,7 @@ func mockContent(brief string) Content {
 	}
 	if strings.Contains(text, "sepet") {
 		return Content{
-			SMS:          "Merhaba {{first_name}}, sepetindeki ürünler seni bekliyor! Bugün " + offer + " seni bekliyor, kaçırma.",
+			SMS:          "Merhaba {{first_name}}, sepetindeki ürünler seni bekliyor! Bugün tamamlarsan " + offer + " senin, kaçırma.",
 			EmailSubject: "{{first_name}}, sepetin seni bekliyor: " + offer,
 			EmailBody: "Merhaba {{first_name}},\n\nSepetine eklediğin ürünler hâlâ seni bekliyor. " +
 				"Alışverişini tamamlarsan " + offer + " senin.\n\nSevgiler,\nEkip",

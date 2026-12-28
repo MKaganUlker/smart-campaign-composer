@@ -88,3 +88,12 @@ func TestContentGetsOneRepairRoundWhenTooLong(t *testing.T) {
 		t.Fatalf("UI must be told that the stream restarts, events: %v", events)
 	}
 }
+
+func TestMockSMSDoesNotRepeatItself(t *testing.T) {
+	for _, brief := range []string{exampleBrief, "Son 7 günde alışveriş yapan Ankara kullanıcılarına %10 indirim"} {
+		c := mockContent(brief)
+		if strings.Count(c.SMS, "seni bekliyor") > 1 {
+			t.Errorf("repeated phrase in SMS: %q", c.SMS)
+		}
+	}
+}
