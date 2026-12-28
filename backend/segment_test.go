@@ -98,3 +98,21 @@ func TestAudienceCountMatchesHandWrittenSQL(t *testing.T) {
 		t.Fatalf("got %+v, want %+v (want must be non-empty)", got, want)
 	}
 }
+
+func TestMockCityMatchIgnoresOtherWords(t *testing.T) {
+	if len(provinces) != 81 {
+		t.Fatalf("expected 81 provinces, got %d", len(provinces))
+	}
+	for _, w := range []string{"musteri", "musterilerine", "karsi", "konyaalti", "ordular", "bolum", "vanilya", "batmana kadar"} {
+		for p, re := range provincePatterns {
+			if re.MatchString(" " + w + " ") {
+				t.Errorf("%q matched province %s", w, p)
+			}
+		}
+	}
+	for _, w := range []string{"ankara", "ankarali", "ankaradaki", "ankaralilara", "ankaradan", "ankaraya", "ankaranin"} {
+		if !cityPatterns["Ankara"].MatchString(" " + w + " ") {
+			t.Errorf("%q should match Ankara", w)
+		}
+	}
+}

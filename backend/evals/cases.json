@@ -283,5 +283,82 @@
   "brief": "Bursa'daki kullanıcılardan son 30 günde sepete ekleyenlere değil, alışveriş yapanlara mesaj at.",
   "expect_error": "negation the rule cannot express",
   "error_contains": "olumsuz"
+ },
+ {
+  "brief": "Son 6 ayda alışveriş yapan Mersin müşterilerine indirim gönder.",
+  "expect_error": "city that is not in the system, without a locative suffix",
+  "error_contains": "Mersin"
+ },
+ {
+  "brief": "Samsun ve Ankara'daki kullanıcılara duyuru yap.",
+  "expect_error": "one of two cities is not in the system",
+  "error_contains": "Samsun"
+ },
+ {
+  "brief": "Konyaaltı'nda yaşayan kullanıcılara mesaj gönder.",
+  "expect_error": "district whose name starts with a known city (Konya)",
+  "error_contains": "Konyaaltı"
+ },
+ {
+  "brief": "İzmir'deki kullanıcılara 5000 TL üzeri siparişlerde geçerli %10 indirim duyur.",
+  "expect_error": "amount is a condition of the offer, not of the audience"
+ },
+ {
+  "brief": "Son 30 günde sepet tutarı 500 TL üzeri olan kullanıcılara hatırlatma gönder.",
+  "expect_error": "cart value is not in the data",
+  "error_contains": "sepet tutarı"
+ },
+ {
+  "brief": "Son 30 günde sepetinden ürün çıkaran kullanıcılara mesaj at.",
+  "expect_error": "removing from cart is not in the data"
+ },
+ {
+  "brief": "Son 30 günde sepetini boş bırakan Ankara kullanıcılarına mesaj at.",
+  "expect_error": "emptying the cart is not in the data"
+ },
+ {
+  "brief": "Son 30 günde sipariş vermeyen Ankara kullanıcılarına mesaj at.",
+  "conditions": [
+   {
+    "field": "city",
+    "op": "eq",
+    "value": "Ankara"
+   },
+   {
+    "field": "last_purchase",
+    "op": "not_within_days",
+    "value": 30
+   }
+  ]
+ },
+ {
+  "brief": "3.000 TL'den fazla harcama yapmış İzmir müşterilerine teşekkür et.",
+  "conditions": [
+   {
+    "field": "city",
+    "op": "eq",
+    "value": "İzmir"
+   },
+   {
+    "field": "total_spent",
+    "op": "gte",
+    "value": 3000
+   }
+  ]
+ },
+ {
+  "brief": "Konyalı müşterilere son 7 günde alışveriş yapanlara kampanya duyur.",
+  "conditions": [
+   {
+    "field": "city",
+    "op": "eq",
+    "value": "Konya"
+   },
+   {
+    "field": "last_purchase",
+    "op": "within_days",
+    "value": 7
+   }
+  ]
  }
 ]

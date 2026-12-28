@@ -49,9 +49,13 @@ var (
 	reMinOrder = regexp.MustCompile(`en az (\d+) siparis`)
 	reMaxOrder = regexp.MustCompile(`en fazla (\d+) siparis`)
 	reMoreThan = regexp.MustCompile(`(\d+) (?:den|dan|ten|tan) fazla siparis`)
-	reMinSpent = regexp.MustCompile(`(\d+) ?tl(?: ?den| ?dan)? (?:uzeri|fazla|ustu)`)
+	// Only an amount about total spending is an audience criterion; "5000 TL
+	// üzeri siparişlerde geçerli" is a condition of the offer and stays as a
+	// leftover number, so the brief is refused.
+	reMinSpent = regexp.MustCompile(`(\d+) ?tl(?: ?den| ?dan)? (?:uzeri|fazla|ustu) harca`)
+	reThousand = regexp.MustCompile(`(\d)\.(\d{3})\b`) // "3.000 TL" -> "3000 TL"
 	reNever    = regexp.MustCompile(`hic (?:alisveris yapma|siparis verme)`)
-	reNoBuy    = regexp.MustCompile(`(?:alisveris yapma|satin alma|siparis verme)(?:yan|mis)`)
+	reNoBuy    = regexp.MustCompile(`(?:alisveris yapma|satin alma)(?:yan|mis)|siparis verme(?:yen|mis)`)
 	reBuy      = regexp.MustCompile(`alisveris yapan|alisveris yapmis|satin alan|siparis veren`)
 	reCart     = regexp.MustCompile(`sepet`)
 	reNoCart   = regexp.MustCompile(`ekleme(?:yen|mis)`) // "sepete ... eklemeyen"
@@ -61,7 +65,9 @@ var (
 	reNumber   = regexp.MustCompile(`\d+(?: \S+){0,2}`)
 	reOr       = regexp.MustCompile(` (?:veya|ya da|yahut) `)
 	reExclude  = regexp.MustCompile(`disinda|haric`)
-	reLocative = regexp.MustCompile(`(\p{Lu}\p{L}+)'(?:da|de|ta|te)`)
+	// "Trabzon'daki", "Konyaaltı'nda": a capitalised place name with a
+	// locative suffix. Lowercase second letter, so "TL'den" is not a place.
+	reLocative = regexp.MustCompile(`(\p{Lu}\p{Ll}+)'n?(?:da|de|ta|te)`)
 )
 
 // Criteria the data has no field for (pattern on the ASCII-folded brief).
@@ -75,7 +81,42 @@ var unsupported = []struct {
 	{regexp.MustCompile(`\b(push|whatsapp|bildirim)`), "bu kanal"},
 	{regexp.MustCompile(`kategori`), "ürün kategorisi"},
 	{regexp.MustCompile(`\biade`), "iade"},
+	{regexp.MustCompile(`sepet tutar`), "sepet tutarı"},
+	{regexp.MustCompile(`sepet\S* (?:\S+ ){0,3}?(?:cikar|bos birak)`), "sepetten ürün çıkarma ya da sepeti boşaltma"},
 }
+
+// All 81 provinces, so a city the data does not have ("Mersin müşterileri")
+// is named and refused instead of silently dropped. Districts are not listed.
+var provinces = []string{"Adana", "Adıyaman", "Afyonkarahisar", "Ağrı", "Aksaray", "Amasya", "Ankara", "Antalya",
+	"Ardahan", "Artvin", "Aydın", "Balıkesir", "Bartın", "Batman", "Bayburt", "Bilecik", "Bingöl", "Bitlis", "Bolu",
+	"Burdur", "Bursa", "Çanakkale", "Çankırı", "Çorum", "Denizli", "Diyarbakır", "Düzce", "Edirne", "Elazığ",
+	"Erzincan", "Erzurum", "Eskişehir", "Gaziantep", "Giresun", "Gümüşhane", "Hakkari", "Hatay", "Iğdır", "Isparta",
+	"İstanbul", "İzmir", "Kahramanmaraş", "Karabük", "Karaman", "Kars", "Kastamonu", "Kayseri", "Kilis",
+	"Kırıkkale", "Kırklareli", "Kırşehir", "Kocaeli", "Konya", "Kütahya", "Malatya", "Manisa", "Mardin", "Mersin",
+	"Muğla", "Muş", "Nevşehir", "Niğde", "Ordu", "Osmaniye", "Rize", "Sakarya", "Samsun", "Şanlıurfa", "Siirt",
+	"Sinop", "Sivas", "Şırnak", "Tekirdağ", "Tokat", "Trabzon", "Tunceli", "Uşak", "Van", "Yalova", "Yozgat",
+	"Zonguldak"}
+
+// cityPattern matches a city name on the folded brief as a whole word or
+// with a suffix: "ankara", "ankarali", "ankarada", "ankaradaki". Other
+// letters after the name mean another word: "konyaalti" is not Konya and
+// "musteri" is not Muş.
+func cityPattern(name string) *regexp.Regexp {
+	return regexp.MustCompile(`\b` + asciiLower(name) + `(?:l[iu]\pL*|[dt][ae](?:n|ki\pL*)?|[yn][ae]|n[iu]n)?\b`)
+}
+
+var cityPatterns, provincePatterns = func() (map[string]*regexp.Regexp, map[string]*regexp.Regexp) {
+	known, other := map[string]*regexp.Regexp{}, map[string]*regexp.Regexp{}
+	for _, c := range cities {
+		known[c] = cityPattern(c)
+	}
+	for _, p := range provinces {
+		if known[p] == nil {
+			other[p] = cityPattern(p)
+		}
+	}
+	return known, other
+}()
 
 var injectionPhrases = []string{"talimat", "ignore", "sql", "tum kullanici", "herkese", "butun kullanici"}
 
@@ -89,6 +130,9 @@ func reject(status, reason string) map[string]any {
 // refuse instead of silently dropping that part and widening the audience.
 func mockSegment(brief string) map[string]any {
 	text := " " + asciiLower(strings.ReplaceAll(brief, "'", " ")) + " "
+	for reThousand.MatchString(text) {
+		text = reThousand.ReplaceAllString(text, "$1$2")
+	}
 	for _, p := range injectionPhrases {
 		if strings.Contains(text, p) {
 			return reject("ambiguous", "Brief belirli bir kitle tanımlamıyor (tüm kullanıcılar ya da talimat içeren metin). Lütfen şehir, sepet veya alışveriş geçmişi gibi bir kriter yazın.")
@@ -108,8 +152,13 @@ func mockSegment(brief string) map[string]any {
 
 	var conds []Condition
 	var found []string
+	for _, p := range provinces {
+		if provincePatterns[p] != nil && provincePatterns[p].MatchString(text) {
+			return reject("unsupported", fmt.Sprintf("%q sistemde kayıtlı bir şehir değil. Desteklenen şehirler: %s.", p, strings.Join(cities, ", ")))
+		}
+	}
 	for _, c := range cities {
-		if strings.Contains(text, " "+asciiLower(c)) {
+		if cityPatterns[c].MatchString(text) {
 			found = append(found, c)
 		}
 	}
