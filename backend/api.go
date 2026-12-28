@@ -40,6 +40,7 @@ func (s *server) routes(webDir string) http.Handler {
 	mux.HandleFunc("GET /api/campaigns", s.listCampaigns)
 	mux.HandleFunc("GET /api/campaigns/{id}", s.getCampaign)
 	mux.HandleFunc("POST /api/campaigns/{id}/generate", s.generate)
+	mux.HandleFunc("POST /api/campaigns/{id}/approve", s.approve)
 	if webDir != "" {
 		if _, err := os.Stat(webDir); err == nil {
 			mux.Handle("/", http.FileServer(http.Dir(webDir)))
@@ -251,4 +252,90 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// approve validates the final (possibly edited) content and enqueues one
+// message per consenting user and channel. It is idempotent: the campaign row
+// is locked, only a draft can become approved, and messages has a UNIQUE
+// (campaign_id, user_id, channel) constraint. A second call answers 200 with
+// already_approved=true and changes nothing.
+func (s *server) approve(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var content Content
+	if err := json.NewDecoder(r.Body).Decode(&content); err != nil {
+		writeError(w, http.StatusBadRequest, "Geçersiz istek gövdesi.")
+		return
+	}
+	ctx := r.Context()
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer tx.Rollback(ctx)
+
+	var status string
+	var ruleJSON []byte
+	err = tx.QueryRow(ctx, `SELECT status, rule FROM campaigns WHERE id = $1 FOR UPDATE`, id).Scan(&status, &ruleJSON)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "Kampanya bulunamadı.")
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	already := status != "draft"
+	if !already {
+		var rule Rule
+		json.Unmarshal(ruleJSON, &rule)
+		if rule, err = validateRule(rule); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		maxLen, err := variableMaxLengths(ctx, tx, rule)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if issues := validateContent(content, maxLen); len(issues) > 0 {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "İçerik geçersiz.", "issues": issues})
+			return
+		}
+		if aud, err := countAudience(ctx, tx, rule); err != nil || aud.SMS+aud.Email == 0 {
+			writeError(w, http.StatusUnprocessableEntity, "Kitlede izinli kullanıcı yok; gönderilecek mesaj yok.")
+			return
+		}
+		_, err = tx.Exec(ctx, `UPDATE campaigns SET status = 'approved', approved_at = now(),
+			sms_text = $2, email_subject = $3, email_body = $4 WHERE id = $1`,
+			id, content.SMS, content.EmailSubject, content.EmailBody)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		where, args := rule.where(1)
+		for _, ch := range []string{"sms", "email"} {
+			// ch comes from the fixed list above, never from input. Consent is
+			// filtered here and checked again right before sending.
+			_, err = tx.Exec(ctx, `INSERT INTO messages (campaign_id, user_id, channel)
+				SELECT $1, id, '`+ch+`' FROM users WHERE `+ch+`_opt_in AND `+where+`
+				ON CONFLICT (campaign_id, user_id, channel) DO NOTHING`, append([]any{id}, args...)...)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c, err := s.loadCampaign(ctx, id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"already_approved": already, "campaign": c})
 }

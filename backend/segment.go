@@ -7,7 +7,7 @@ import (
 	"math"
 	"strings"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5"
 )
 
 // A segment rule is a list of conditions joined with AND. The LLM produces it
@@ -169,7 +169,12 @@ func (r Rule) where(argOffset int) (string, []any) {
 	return strings.Join(parts, " AND "), args
 }
 
-func countAudience(ctx context.Context, db *pgxpool.Pool, r Rule) (Audience, error) {
+// querier is satisfied by both the connection pool and a transaction.
+type querier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func countAudience(ctx context.Context, db querier, r Rule) (Audience, error) {
 	where, args := r.where(0)
 	var a Audience
 	err := db.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE sms_opt_in), count(*) FILTER (WHERE email_opt_in)

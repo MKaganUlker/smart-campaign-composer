@@ -6,8 +6,6 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Content is the message template for one campaign.
@@ -71,7 +69,7 @@ func validateContent(c Content, maxLen map[string]int) []string {
 
 // variableMaxLengths returns the longest value of each variable among the
 // users matching the rule.
-func variableMaxLengths(ctx context.Context, db *pgxpool.Pool, rule Rule) (map[string]int, error) {
+func variableMaxLengths(ctx context.Context, db querier, rule Rule) (map[string]int, error) {
 	where, args := rule.where(0)
 	var first, last, city int
 	err := db.QueryRow(ctx, `SELECT coalesce(max(char_length(first_name)), 0),
