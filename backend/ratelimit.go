@@ -33,16 +33,34 @@ func newRateLimiter(db *pgxpool.Pool, perSecond int) *rateLimiter {
 }
 
 func (l *rateLimiter) wait(ctx context.Context, channel string) error {
+	// The UPDATE locks the channel row until commit. With a normal commit the
+	// lock is held until PostgreSQL has flushed the change to disk, so every
+	// sender queues behind that flush and gets its slot late by a varying
+	// amount; late and on-time sends then bunch up (measured: 105/s at the
+	// provider). This value is only a schedule, so the commit does not wait
+	// for the disk. If PostgreSQL itself crashes, the last few milliseconds of
+	// slots may be handed out again once; that is the accepted cost.
+	tx, err := l.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SET LOCAL synchronous_commit = off`); err != nil {
+		return err
+	}
 	// The database clock is the single clock all workers agree on: it returns
 	// how long this worker has to wait for its slot.
 	var waitSeconds float64
-	err := l.db.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		UPDATE rate_limits
 		SET next_slot = greatest(next_slot, clock_timestamp()) + make_interval(secs => $2)
 		WHERE channel = $1
 		RETURNING extract(epoch FROM (next_slot - make_interval(secs => $2) - clock_timestamp()))::float8`,
 		channel, l.interval.Seconds()).Scan(&waitSeconds)
 	if err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	if waitSeconds <= 0 {
