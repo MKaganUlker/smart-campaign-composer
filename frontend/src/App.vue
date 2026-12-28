@@ -9,12 +9,22 @@ import DeliveryDashboard from './components/DeliveryDashboard.vue'
 const campaigns = ref([])
 const campaign = ref(null)
 const llm = ref('')
+const error = ref('')
 
 async function refreshList() {
-  campaigns.value = await api.listCampaigns()
+  try {
+    campaigns.value = await api.listCampaigns()
+  } catch (e) {
+    error.value = 'Kampanya listesi alınamadı: ' + e.message
+  }
 }
 async function open(id) {
-  campaign.value = await api.getCampaign(id)
+  error.value = ''
+  try {
+    campaign.value = await api.getCampaign(id)
+  } catch (e) {
+    error.value = `Kampanya #${id} açılamadı: ` + e.message
+  }
 }
 function show(c) {
   campaign.value = c
@@ -37,7 +47,7 @@ onMounted(async () => {
   </header>
   <div class="layout">
     <aside>
-      <button class="secondary wide" @click="campaign = null">+ Yeni kampanya</button>
+      <button class="secondary wide" @click="campaign = null; error = ''">+ Yeni kampanya</button>
       <ul>
         <li v-for="c in campaigns" :key="c.id">
           <button :class="['item', { active: campaign?.id === c.id }]" :aria-current="campaign?.id === c.id"
@@ -50,6 +60,7 @@ onMounted(async () => {
     </aside>
 
     <main>
+      <p v-if="error" class="error" role="alert">{{ error }}</p>
       <BriefStep v-if="!campaign" :llm="llm" @created="show" />
       <template v-else>
         <section class="card">

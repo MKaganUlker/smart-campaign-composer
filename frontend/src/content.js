@@ -55,3 +55,20 @@ export function describeCondition(c) {
   }
   return `${c.field} ${c.op} ${JSON.stringify(c.value)}`
 }
+
+// State of the delivery dashboard: 'loading' until the first answer,
+// 'error' while polling fails, then 'live' or 'done'.
+export function deliveryPhase(stats, error) {
+  if (error) return 'error'
+  if (!stats) return 'loading'
+  return Object.values(stats).some((s) => s.queued + s.sending > 0) ? 'live' : 'done'
+}
+
+const FIELDS = ['sms', 'email_subject', 'email_body']
+
+// True if the text differs from the last generated or saved version and
+// regenerating would throw away something typed by hand.
+export function isEdited(content, base) {
+  const empty = FIELDS.every((k) => !content[k])
+  return !empty && FIELDS.some((k) => content[k] !== base[k])
+}

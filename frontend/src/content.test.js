@@ -1,5 +1,5 @@
 import { test, expect } from 'vitest'
-import { worstCaseLength, partialJSONString, describeCondition } from './content.js'
+import { worstCaseLength, partialJSONString, describeCondition, deliveryPhase, isEdited } from './content.js'
 
 test('length is measured with the longest names, not the placeholder', () => {
   const tmpl = 'x'.repeat(140) + '{{first_name}}'
@@ -23,4 +23,21 @@ test('reads unfinished string values from a streamed JSON', () => {
 test('describes rule conditions in Turkish', () => {
   expect(describeCondition({ field: 'last_purchase', op: 'not_within_days', value: 30 })).toBe('Son 30 günde alışveriş yapmadı')
   expect(describeCondition({ field: 'city', op: 'in', value: ['Ankara', 'İzmir'] })).toBe('Şehir: Ankara, İzmir')
+})
+
+test('dashboard phase is not "done" before the first answer or on error', () => {
+  expect(deliveryPhase(null, '')).toBe('loading')
+  expect(deliveryPhase(null, 'Sunucuya ulaşılamadı.')).toBe('error')
+  const s = (queued, sending) => ({ sms: { queued, sending }, email: { queued: 0, sending: 0 } })
+  expect(deliveryPhase(s(3, 0), 'x')).toBe('error')
+  expect(deliveryPhase(s(3, 0), '')).toBe('live')
+  expect(deliveryPhase(s(0, 1), '')).toBe('live')
+  expect(deliveryPhase(s(0, 0), '')).toBe('done')
+})
+
+test('detects hand edits compared to the last generated text', () => {
+  const base = { sms: 'a', email_subject: 'b', email_body: 'c' }
+  expect(isEdited({ ...base }, base)).toBe(false)
+  expect(isEdited({ ...base, email_body: 'c!' }, base)).toBe(true)
+  expect(isEdited({ sms: '', email_subject: '', email_body: '' }, base)).toBe(false)
 })

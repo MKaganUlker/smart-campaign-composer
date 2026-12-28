@@ -1,12 +1,15 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { api, streamGenerate } from '../api.js'
-import { LIMITS, worstCaseLength, partialJSONString } from '../content.js'
+import { LIMITS, worstCaseLength, partialJSONString, isEdited } from '../content.js'
 
 const props = defineProps({ campaign: { type: Object, required: true } })
 const emit = defineEmits(['approved'])
 
 const content = ref({ ...props.campaign.content })
+// Last complete text from the server (saved draft or finished generation).
+// Edits are kept in the browser only; regenerating asks before dropping them.
+let base = { ...props.campaign.content }
 const streaming = ref(false)
 const notice = ref('')
 const error = ref('')
@@ -31,12 +34,16 @@ const sample = { first_name: 'Ayşe', last_name: 'Yılmaz', city: 'İstanbul' }
 const preview = (t) => t.replace(/\{\{\s*([a-zA-Z_]+)\s*\}\}/g, (m, name) => sample[name] ?? m)
 
 async function generate() {
+  if (isEdited(content.value, base) &&
+      !window.confirm('Elle yaptığınız değişiklikler silinip metin yeniden üretilecek. Devam edilsin mi?')) return
+  const before = { ...content.value }
   streaming.value = true
   notice.value = ''
   error.value = ''
   serverIssues.value = []
   content.value = { sms: '', email_subject: '', email_body: '' }
   let raw = ''
+  let finished = false
   try {
     await streamGenerate(props.campaign.id, (event, data) => {
       if (event === 'delta') {
@@ -47,7 +54,9 @@ async function generate() {
         raw = ''
       } else if (event === 'done') {
         content.value = data.content
+        base = { ...data.content }
         serverIssues.value = data.issues ?? []
+        finished = true
       } else if (event === 'error') {
         error.value = data.error
       }
@@ -55,6 +64,12 @@ async function generate() {
   } catch (e) {
     error.value = e.message
   } finally {
+    // A cut or failed stream leaves half a text: never offer it for approval.
+    // Put back what was there before (saved draft or own edits).
+    if (!finished) {
+      content.value = before
+      if (before.sms) error.value += ' Önceki metin geri yüklendi.'
+    }
     streaming.value = false
   }
 }
@@ -67,7 +82,7 @@ async function approve() {
     emit('approved', res.campaign)
   } catch (e) {
     error.value = e.message
-    serverIssues.value = e.issues
+    serverIssues.value = e.issues ?? []
   } finally {
     approving.value = false
   }
@@ -86,20 +101,20 @@ onMounted(() => {
     </div>
     <p v-if="notice" class="notice">{{ notice }}</p>
 
-    <label>SMS
+    <label for="sms">SMS
       <span :class="['counter', { over: smsLength > LIMITS.sms }]">{{ smsLength }} / {{ LIMITS.sms }}</span>
     </label>
-    <textarea v-model="content.sms" rows="3" :readonly="streaming" />
+    <textarea id="sms" v-model="content.sms" rows="3" :readonly="streaming" @input="serverIssues = []" />
     <p class="preview" v-if="content.sms">Önizleme: {{ preview(content.sms) }}</p>
 
-    <label>E-posta konusu
+    <label for="email-subject">E-posta konusu
       <span :class="['counter', { over: subjectLength > LIMITS.email_subject }]">{{ subjectLength }} / {{ LIMITS.email_subject }}</span>
     </label>
-    <input v-model="content.email_subject" :readonly="streaming" />
+    <input id="email-subject" v-model="content.email_subject" :readonly="streaming" @input="serverIssues = []" />
     <p class="preview" v-if="content.email_subject">Önizleme: {{ preview(content.email_subject) }}</p>
 
-    <label>E-posta gövdesi</label>
-    <textarea v-model="content.email_body" rows="7" :readonly="streaming" />
+    <label for="email-body">E-posta gövdesi</label>
+    <textarea id="email-body" v-model="content.email_body" rows="7" :readonly="streaming" @input="serverIssues = []" />
     <div class="preview body" v-if="content.email_body">Önizleme:<br />{{ preview(content.email_body) }}</div>
 
     <p class="muted">Sayaçlar, bu kitledeki en uzun ad, soyad ve şehirle kişiselleştirme sonrası uzunluğu gösterir.
