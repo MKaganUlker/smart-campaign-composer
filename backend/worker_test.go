@@ -1,0 +1,302 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// startProvider runs the mock provider in-process so tests can count what it
+// received.
+func startProvider(t *testing.T, p *Provider) string {
+	srv := httptest.NewServer(p.Handler())
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func testWorker(db *pgxpool.Pool, url string) *Worker {
+	w := newWorker(db, url, 100)
+	w.Concurrency = 10
+	w.Idle = 20 * time.Millisecond
+	w.BackoffBase = 50 * time.Millisecond
+	return w
+}
+
+// enqueue creates an approved campaign with one SMS and one email for each
+// of the first n users (all given consent).
+func enqueue(t *testing.T, db *pgxpool.Pool, n int) int64 {
+	ctx := context.Background()
+	var id int64
+	err := db.QueryRow(ctx, `INSERT INTO campaigns (brief, rule, status, sms_text, email_subject, email_body, approved_at)
+		VALUES ('test', '{"conditions":[]}', 'approved', 'Merhaba {{first_name}}', 'Konu {{first_name}}', 'Gövde', now())
+		RETURNING id`).Scan(&id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(ctx, `UPDATE users SET sms_opt_in = true, email_opt_in = true WHERE id <= $1;
+		`, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(ctx, `INSERT INTO messages (campaign_id, user_id, channel)
+		SELECT $1, id, ch FROM users, unnest(ARRAY['sms', 'email']) ch WHERE id <= $2`, id, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// runUntilDone runs the workers until no message of the campaign is pending.
+func runUntilDone(t *testing.T, db *pgxpool.Pool, campaign int64, timeout time.Duration, workers ...*Worker) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	for _, w := range workers {
+		wg.Add(1)
+		go func() { defer wg.Done(); w.Run(ctx) }()
+	}
+	defer func() { cancel(); wg.Wait() }()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		var pending int
+		db.QueryRow(ctx, `SELECT count(*) FROM messages WHERE campaign_id = $1 AND status IN ('queued', 'sending')`,
+			campaign).Scan(&pending)
+		if pending == 0 {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("messages still pending after %s", timeout)
+}
+
+func statusCounts(t *testing.T, db *pgxpool.Pool, campaign int64) map[string]int {
+	rows, err := db.Query(context.Background(), `SELECT status, count(*) FROM messages WHERE campaign_id = $1 GROUP BY status`, campaign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var s string
+		var n int
+		rows.Scan(&s, &n)
+		out[s] = n
+	}
+	return out
+}
+
+// assertEachRecipientOnce checks on the provider side that nobody got the
+// same campaign message twice on a channel.
+func assertEachRecipientOnce(t *testing.T, p *Provider) {
+	t.Helper()
+	seen := map[string]bool{}
+	for _, d := range p.Deliveries() {
+		k := d.Channel + "/" + d.To
+		if seen[k] {
+			t.Fatalf("duplicate delivery to %s", k)
+		}
+		seen[k] = true
+	}
+}
+
+func TestRateLimitIsSharedAcrossWorkers(t *testing.T) {
+	db := testDB(t)
+	p := NewProvider(1)
+	url := startProvider(t, p)
+	campaign := enqueue(t, db, 300) // 300 SMS + 300 email
+
+	start := time.Now()
+	// Three independent workers, as if they were three processes. They share
+	// nothing but the database.
+	runUntilDone(t, db, campaign, 30*time.Second, testWorker(db, url), testWorker(db, url), testWorker(db, url))
+	elapsed := time.Since(start)
+
+	stats := p.Stats()
+	for _, ch := range []string{"sms", "email"} {
+		if got := stats.MaxPerSecond[ch]; got > 100 {
+			t.Errorf("%s: %d requests within one second, limit is 100", ch, got)
+		}
+		if got := stats.MaxPerSecond[ch]; got < 80 {
+			t.Errorf("%s: only %d requests per second; workers should get close to the limit", ch, got)
+		}
+	}
+	// 300 messages per channel at 100/s cannot finish in under ~3 seconds.
+	if elapsed < 2900*time.Millisecond {
+		t.Errorf("finished in %s; three workers must not each get their own 100/s", elapsed)
+	}
+	if stats.Delivered != 600 || statusCounts(t, db, campaign)["sent"] != 600 {
+		t.Fatalf("delivered=%d statuses=%v", stats.Delivered, statusCounts(t, db, campaign))
+	}
+	t.Logf("elapsed=%s max/s=%v", elapsed, stats.MaxPerSecond)
+}
+
+func TestConsentIsCheckedAgainRightBeforeEachSend(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	campaign := enqueue(t, db, 20)
+	// User 1 withdraws SMS consent after approval, before the worker runs.
+	db.Exec(ctx, `UPDATE users SET sms_opt_in = false WHERE id = 1`)
+
+	// User 2 withdraws consent while the first attempt is failing: the retry
+	// must not send.
+	p := NewProvider(1)
+	p.Script = func(key string, attempt int) Fault {
+		if strings.Contains(key, "-user-2-sms") && attempt == 1 {
+			db.Exec(ctx, `UPDATE users SET sms_opt_in = false WHERE id = 2`)
+			return Fault{Status: 500}
+		}
+		return Fault{}
+	}
+	runUntilDone(t, db, campaign, 20*time.Second, testWorker(db, startProvider(t, p)))
+
+	var phone1, phone2 string
+	db.QueryRow(ctx, `SELECT (SELECT phone FROM users WHERE id = 1), (SELECT phone FROM users WHERE id = 2)`).Scan(&phone1, &phone2)
+	for _, d := range p.Deliveries() {
+		if d.Channel == "sms" && (d.To == phone1 || d.To == phone2) {
+			t.Fatalf("SMS delivered to %s after consent was withdrawn", d.To)
+		}
+	}
+	if got := statusCounts(t, db, campaign); got["skipped"] != 2 || got["sent"] != 38 {
+		t.Fatalf("expected 2 skipped and 38 sent, got %v", got)
+	}
+}
+
+func TestAcceptedButConnectionDroppedIsNotSentTwice(t *testing.T) {
+	db := testDB(t)
+	campaign := enqueue(t, db, 25)
+	p := NewProvider(1)
+	// Every message is accepted on the first attempt but the response is lost.
+	p.Script = func(key string, attempt int) Fault { return Fault{Drop: attempt == 1} }
+	runUntilDone(t, db, campaign, 20*time.Second, testWorker(db, startProvider(t, p)))
+
+	assertEachRecipientOnce(t, p)
+	stats := p.Stats()
+	if stats.Delivered != 50 || stats.DuplicateRequests != 50 {
+		t.Fatalf("expected 50 deliveries and 50 deduplicated retries, got %+v", stats)
+	}
+	if got := statusCounts(t, db, campaign); got["sent"] != 50 {
+		t.Fatalf("statuses %v", got)
+	}
+}
+
+func TestWorkerCrashAfterSendIsNotSentTwice(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	campaign := enqueue(t, db, 1)
+	p := NewProvider(1)
+	url := startProvider(t, p)
+
+	// Worker A claims the SMS, sends it, and "crashes" before recording the
+	// result: the row stays in 'sending' with a lease.
+	a := testWorker(db, url)
+	a.Lease = 500 * time.Millisecond
+	m, ok, err := a.claim(ctx, "sms")
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	if res := a.deliver(ctx, m); !res.ok {
+		t.Fatalf("first send failed: %+v", res)
+	}
+
+	// Worker B picks the message up once the lease has expired.
+	time.Sleep(600 * time.Millisecond)
+	runUntilDone(t, db, campaign, 10*time.Second, testWorker(db, url))
+
+	assertEachRecipientOnce(t, p)
+	stats := p.Stats()
+	if stats.Requests["sms"] != 2 || stats.DuplicateRequests != 1 || stats.Delivered != 2 {
+		t.Fatalf("expected the SMS to be re-sent once and deduplicated, got %+v", stats)
+	}
+	if got := statusCounts(t, db, campaign); got["sent"] != 2 {
+		t.Fatalf("statuses %v", got)
+	}
+}
+
+func TestRetryAfterIsHonouredInBothFormats(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	campaign := enqueue(t, db, 1) // one SMS, one email
+	p := NewProvider(1)
+	p.Script = func(key string, attempt int) Fault {
+		if attempt > 1 {
+			return Fault{}
+		}
+		if strings.HasSuffix(key, "-sms") {
+			return Fault{Status: 429, RetryAfter: "4"}
+		}
+		return Fault{Status: 429, RetryAfter: time.Now().Add(6 * time.Second).UTC().Format(http.TimeFormat)}
+	}
+	w := testWorker(db, startProvider(t, p))
+	for _, ch := range []string{"sms", "email"} {
+		if done, err := w.processOne(ctx, ch); !done || err != nil {
+			t.Fatalf("%s: done=%v err=%v", ch, done, err)
+		}
+	}
+	wait := map[string]float64{}
+	rows, _ := db.Query(ctx, `SELECT channel, extract(epoch FROM next_attempt_at - now())::float8 FROM messages WHERE campaign_id = $1`, campaign)
+	for rows.Next() {
+		var ch string
+		var secs float64
+		rows.Scan(&ch, &secs)
+		wait[ch] = secs
+	}
+	rows.Close()
+	// HTTP-date has one-second precision, so allow a second of slack.
+	if wait["sms"] < 3.5 || wait["sms"] > 4.5 {
+		t.Errorf("Retry-After: 4 should delay ~4s, got %.2fs", wait["sms"])
+	}
+	if wait["email"] < 4.5 || wait["email"] > 6.5 {
+		t.Errorf("Retry-After HTTP-date 6s ahead should delay ~6s, got %.2fs", wait["email"])
+	}
+}
+
+func TestParseRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		in   string
+		want time.Duration
+		ok   bool
+	}{
+		{"120", 120 * time.Second, true},
+		{" 3 ", 3 * time.Second, true},
+		{"Mon, 28 Dec 2026 12:00:30 GMT", 30 * time.Second, true},
+		{"Mon, 28 Dec 2026 11:00:00 GMT", 0, true}, // in the past: retry now
+		{"-1", 0, false},
+		{"soon", 0, false},
+		{"", 0, false},
+	}
+	for _, c := range cases {
+		got, ok := parseRetryAfter(c.in, now)
+		if got != c.want || ok != c.ok {
+			t.Errorf("parseRetryAfter(%q) = %v, %v; want %v, %v", c.in, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+func TestRandomFaultsStillDeliverEachMessageOnce(t *testing.T) {
+	db := testDB(t)
+	campaign := enqueue(t, db, 100)
+	p := NewProvider(7)
+	p.ErrorRate, p.RateLimitRate, p.DropRate, p.MaxDelay = 0.15, 0.10, 0.10, 20*time.Millisecond
+	url := startProvider(t, p)
+	runUntilDone(t, db, campaign, 60*time.Second, testWorker(db, url), testWorker(db, url))
+
+	assertEachRecipientOnce(t, p)
+	got := statusCounts(t, db, campaign)
+	if got["sent"] != p.Stats().Delivered || got["sent"]+got["failed"] != 200 {
+		t.Fatalf("statuses %v, provider %+v", got, p.Stats())
+	}
+	// Retries go through the same limiter as first attempts.
+	for ch, n := range p.Stats().MaxPerSecond {
+		if n > 100 {
+			t.Errorf("%s: %d requests within one second", ch, n)
+		}
+	}
+	t.Logf("statuses=%v provider=%+v", got, p.Stats())
+}
