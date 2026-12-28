@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -161,5 +162,5 @@ func newLLM() (LLM, string) {
 		model := env("ANTHROPIC_MODEL", "claude-opus-5-6")
 		return newClaudeLLM(key, model), "claude:" + model
 	}
-	return mockLLM{}, "mock"
+	return mockLLM{ChunkDelay: 20 * time.Millisecond}, "mock"
 }

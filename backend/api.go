@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -38,6 +39,7 @@ func (s *server) routes(webDir string) http.Handler {
 	mux.HandleFunc("POST /api/campaigns", s.createCampaign)
 	mux.HandleFunc("GET /api/campaigns", s.listCampaigns)
 	mux.HandleFunc("GET /api/campaigns/{id}", s.getCampaign)
+	mux.HandleFunc("POST /api/campaigns/{id}/generate", s.generate)
 	if webDir != "" {
 		if _, err := os.Stat(webDir); err == nil {
 			mux.Handle("/", http.FileServer(http.Dir(webDir)))
@@ -58,15 +60,18 @@ func (s *server) health(w http.ResponseWriter, r *http.Request) {
 }
 
 type Campaign struct {
-	ID         int64      `json:"id"`
-	Brief      string     `json:"brief"`
-	Rule       Rule       `json:"rule"`
-	Summary    string     `json:"summary"`
-	Status     string     `json:"status"`
-	Content    Content    `json:"content"`
-	Audience   Audience   `json:"audience"`
-	CreatedAt  time.Time  `json:"created_at"`
-	ApprovedAt *time.Time `json:"approved_at"`
+	ID       int64    `json:"id"`
+	Brief    string   `json:"brief"`
+	Rule     Rule     `json:"rule"`
+	Summary  string   `json:"summary"`
+	Status   string   `json:"status"`
+	Content  Content  `json:"content"`
+	Audience Audience `json:"audience"`
+	// Longest value of each personalisation variable in the audience; the UI
+	// uses it to show the same worst-case length the backend enforces.
+	MaxLengths map[string]int `json:"max_lengths"`
+	CreatedAt  time.Time      `json:"created_at"`
+	ApprovedAt *time.Time     `json:"approved_at"`
 }
 
 // createCampaign: brief -> LLM rule -> validated rule -> audience count -> draft.
@@ -172,8 +177,61 @@ func (s *server) loadCampaign(ctx context.Context, id int64) (Campaign, error) {
 	if c.Rule, err = validateRule(c.Rule); err != nil {
 		return c, err
 	}
-	c.Audience, err = countAudience(ctx, s.db, c.Rule)
+	if c.Audience, err = countAudience(ctx, s.db, c.Rule); err != nil {
+		return c, err
+	}
+	c.MaxLengths, err = variableMaxLengths(ctx, s.db, c.Rule)
 	return c, err
+}
+
+// generate streams SMS and email copy as Server-Sent Events:
+// "delta" (text chunk), "retry" (answer rejected, stream restarts),
+// "done" (final content + remaining issues) or "error".
+func (s *server) generate(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+	c, err := s.loadCampaign(ctx, id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "Kampanya bulunamadı.")
+		return
+	}
+	if c.Status != "draft" {
+		writeError(w, http.StatusConflict, "Onaylanmış kampanyanın içeriği değiştirilemez.")
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	flusher, _ := w.(http.Flusher)
+	send := func(event string, data any) {
+		b, _ := json.Marshal(data)
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+
+	content, issues, err := generateContent(ctx, s.llm, c.Brief, c.Rule, c.MaxLengths,
+		func(event, text string) { send(event, map[string]string{"text": text}) })
+	if err != nil {
+		var be *BriefError
+		if !errors.As(err, &be) {
+			log.Printf("llm error: %v", err)
+		}
+		send("error", map[string]string{"error": "İçerik üretilemedi: " + err.Error()})
+		return
+	}
+	_, err = s.db.Exec(ctx, `UPDATE campaigns SET sms_text = $2, email_subject = $3, email_body = $4
+		WHERE id = $1 AND status = 'draft'`, id, content.SMS, content.EmailSubject, content.EmailBody)
+	if err != nil {
+		send("error", map[string]string{"error": err.Error()})
+		return
+	}
+	send("done", map[string]any{"content": content, "issues": issues})
 }
 
 func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {

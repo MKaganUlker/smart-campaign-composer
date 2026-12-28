@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -45,5 +47,21 @@ func TestCreateCampaignWithUnsupportedBriefIs422(t *testing.T) {
 	rec, out := doJSON(t, h, "POST", "/api/campaigns", map[string]string{"brief": "30 yaşından büyük kullanıcılara gönder"})
 	if rec.Code != http.StatusUnprocessableEntity || out["error"] == "" {
 		t.Fatalf("expected 422 with an error message, got %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestGenerateStreamsContentAndSavesIt(t *testing.T) {
+	_, h := testServer(t)
+	_, created := doJSON(t, h, "POST", "/api/campaigns", map[string]string{"brief": exampleBrief})
+	id := int(created["id"].(float64))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", fmt.Sprintf("/api/campaigns/%d/generate", id), nil))
+	body := rec.Body.String()
+	if !strings.Contains(body, "event: delta") || !strings.Contains(body, "event: done") {
+		t.Fatalf("expected streamed deltas and a done event, got:\n%s", body)
+	}
+	_, got := doJSON(t, h, "GET", fmt.Sprintf("/api/campaigns/%d", id), nil)
+	if got["content"].(map[string]any)["sms"] == "" {
+		t.Fatal("generated content must be saved on the draft")
 	}
 }
