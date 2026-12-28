@@ -112,7 +112,7 @@ Aday uygulamayı ayrı bir oturuma uçtan uca test ettirdi. Bulguların düzelti
 
 ## 18. "Teslim edilmiş olabilir" işareti
 
-- **Karar:** `messages.maybe_delivered` sütunu. İstek gönderildikten sonra zaman aşımı ya da kopan bağlantıyla biten her deneme işareti koyar, işaret silinmez. `failed` ya da `skipped` olup işareti olan mesajlar pano ve `/metrics`'te ayrı sayılır. Bağlantı hiç kurulamadıysa (`dial` hatası) işaret konmaz. Sütunu "mesaj satırında bir işaret" önerisi belirledi.
+- **Karar:** `messages.maybe_delivered` sütunu. İstek gönderildikten sonra zaman aşımı ya da kopan bağlantıyla biten her deneme işareti koyar, işaret silinmez. Lease'i dolmuş bir `sending` satırını devralan claim de işaret koyar: önceki worker'ın nerede çöktüğü bilinmez, isteği göndermiş olabilir. Bu, gönderimden önce çökmüş worker'ları da işaretler; işaret temkinli tarafta kalır. `failed` ya da `skipped` olup işareti olan mesajlar pano ve `/metrics`'te ayrı sayılır. Bağlantı hiç kurulamadıysa (`dial` hatası) işaret konmaz. Sütunu "mesaj satırında bir işaret" önerisi belirledi.
 - **Alternatifler:** Yeni bir durum (`uncertain`) eklemek; sağlayıcıya durum sorgusu.
 - **Neden:** Yeni durum, kuyruk sorgularını ve durum geçişlerini değiştirirdi. İşaret yalnız gösterimi etkiler. Mock sağlayıcıda durum sorgusu yok; gerçek sağlayıcıda varsa doğru çözüm odur.
 

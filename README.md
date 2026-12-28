@@ -76,7 +76,7 @@ Testlerin kanıtladıkları (hepsi `backend/*_test.go` içinde):
 | Desteklenmeyen/belirsiz brief anlaşılır hata verir | `TestUnsupportedOrAmbiguousBriefIsAClearError`, `TestCreateCampaignWithUnsupportedBriefIs422` | |
 | Geçersiz LLM cevabı bir kez tamir edilir | `TestSegmentRepairsInvalidOutputOnce`, `TestContentGetsOneRepairRoundWhenTooLong` | |
 | Bozuk UTF-8 ve NUL içeren gövde 400 alır, ham veritabanı hatası dönmez | `TestBadBytesInBodyAre400AndNoRawDatabaseError` | HTTP üzerinden: CP1254 "İ" baytı ve `\u0000`, hem brief'te hem onay içeriğinde |
-| Teslim edilmiş olabilecek başarısız/atlanan mesajlar ayrı sayılır | `TestFailedAfterDroppedAttemptIsMarkedMaybeDelivered`, `TestUnreachableProviderIsNotMaybeDelivered` | İlk denemesi kabul edilip bağlantısı kopan, sonra hep 500 alan mesajlar `maybe_delivered`; hiç bağlanılamayan sağlayıcıda değil |
+| Teslim edilmiş olabilecek başarısız/atlanan mesajlar ayrı sayılır | `TestFailedAfterDroppedAttemptIsMarkedMaybeDelivered`, `TestTakingOverExpiredLeaseMarksMaybeDelivered`, `TestUnreachableProviderIsNotMaybeDelivered` | İlk denemesi kabul edilip bağlantısı kopan, sonra hep 500 alan mesajlar `maybe_delivered`; hiç bağlanılamayan sağlayıcıda değil |
 | Başarısızları yeniden gönderme | `TestRetryFailedRequeuesOnlyFailedMessages` | Uzun arızadan sonra hepsi `failed`; yalnız `failed` satırlar kuyruğa döner, ikinci çağrı 0, aynı anahtar, izni kapanan kişi `skipped`, sağlayıcıda alıcı başına bir teslimat |
 | Süreç başına bağlantı havuzu sınırlı | `TestConnectionPoolIsCapped` | Varsayılan 8 (`DB_MAX_CONNS`) |
 | Yarıda kesilen metin akışı onaylanamaz; ağ hataları Türkçe | `frontend/src/api.test.js` | `done` gelmeden biten ya da kopan akış hata verir |
@@ -130,7 +130,7 @@ queued ──claim (lease)──▶ sending ──200──▶ sent
 5. **Sonuç** `WHERE attempts = <bu deneme>` koşuluyla yazılır; lease'i dolmuş yavaş bir worker, mesajı devralan worker'ın sonucunu ezemez.
 6. **Retry:** 429'da `Retry-After` (saniye ya da HTTP tarihi) uygulanır; diğer geçici hatalarda üstel geri çekilme (1 s, 2 s, 4 s … en fazla 60 s, ±%20 jitter). En fazla 8 deneme; sürekli 500 dönen bir sağlayıcıda bu yaklaşık 2,5 dakikada tükenir ve mesaj `failed` olur.
 7. **Yeniden gönderme:** panodaki "Başarısızları yeniden gönder" düğmesi (`POST /api/campaigns/{id}/retry-failed`) yalnız o an `failed` olan satırları kuyruğa geri koyar ve onlara yeni bir 8 denemelik hak verir. Gönderim yolu aynıdır: aynı idempotency anahtarı, gönderimden hemen önce izin kontrolü, ortak hız sınırı. İkinci tıklama yeni bir şey bulamaz.
-8. **"Teslim edilmiş olabilir":** bir deneme istek gönderildikten sonra zaman aşımına uğrar ya da bağlantı koparsa satıra `maybe_delivered` işareti konur. Mesaj sonunda `failed` ya da `skipped` olursa pano ve `/metrics` (`scc_messages_maybe_delivered`) bunu ayrı gösterir. Bağlantı hiç kurulamadıysa (connection refused, bilinmeyen adres) işaret konmaz.
+8. **"Teslim edilmiş olabilir":** bir deneme istek gönderildikten sonra zaman aşımına uğrar ya da bağlantı koparsa, ya da bir worker lease'i dolmuş bir `sending` satırını devralırsa (önceki worker gönderim sırasında çökmüş olabilir) satıra `maybe_delivered` işareti konur. Mesaj sonunda `failed` ya da `skipped` olursa pano ve `/metrics` (`scc_messages_maybe_delivered`) bunu ayrı gösterir. Bağlantı hiç kurulamadıysa (connection refused, bilinmeyen adres) işaret konmaz.
 
 ### LLM katmanı
 
@@ -181,7 +181,7 @@ Mock sağlayıcı: `POST /send` (`Idempotency-Key` başlığı zorunlu), `GET /s
 - Onaydan sonra kampanya durdurulamaz ya da iptal edilemez. Kimlik doğrulama yok.
 - Kitle sayısı taslak anında gösterilir; onay o andaki eşleşen kullanıcıları kuyruğa alır (arada veri değiştiyse sayı farklı olabilir).
 - Canlı pano saniyede bir sorgulama (polling) ile güncellenir. LLM sayaçları (`scc_llm_requests_total`) API sürecine özeldir ve yeniden başlatmada sıfırlanır.
-- Frontend için yalnız yardımcı fonksiyonların birim testleri var; tarayıcı uçtan uca testi `make test`e dahil değil (geliştirme sırasında Playwright ile bir kez elle denendi).
+- Frontend'de yalnız `content.js` ve `api.js` birim testleri var (uzunluk, akış ayrıştırma, yarıda kesilen akış, ağ hataları); bileşen ve tarayıcı testi `make test`e dahil değil. Arayüz geliştirme sırasında Playwright ile bir kez elle denendi. Uçtan uca test bulgularının düzeltilmesinden sonra ayrı bir oturum, adayın isteğiyle, gerçek tarayıcıda yarıda kesilen akışı, onay penceresini, yeniden gönderme düğmesini, çift tıklamayı ve izin geri çekmeyi denedi. Ondan sonra yapılan iki küçük düzeltme (metin düzenlenince "İçerik geçersiz." uyarısının silinmesi, yeniden gönderme isteği sürerken ikinci tıklamanın yok sayılması) tarayıcıda denenmedi.
 - Bonuslar (zamanlanmış gönderim, A/B, kullanıcı diline göre içerik, CI) yapılmadı.
 
 ## AI kullanımı
