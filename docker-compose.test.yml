@@ -1,0 +1,22 @@
+# Used by `make test`. Source code is copied into the image; nothing is bind-mounted.
+name: smart-campaign-composer-test
+
+services:
+  testdb:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: scc
+      POSTGRES_PASSWORD: scc
+      POSTGRES_DB: scc
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U scc"]
+      interval: 1s
+      retries: 30
+
+  test:
+    build: { context: ., target: go-test }
+    environment:
+      TEST_DATABASE_URL: postgres://scc:scc@testdb:5432/scc?sslmode=disable
+    depends_on:
+      testdb: { condition: service_healthy }

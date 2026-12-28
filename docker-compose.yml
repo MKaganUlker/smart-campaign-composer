@@ -1,0 +1,50 @@
+name: smart-campaign-composer
+
+x-app: &app
+  build: .
+  restart: unless-stopped
+  environment: &app-env
+    DATABASE_URL: postgres://scc:scc@db:5432/scc?sslmode=disable
+    PROVIDER_URL: http://provider:8081
+    # Empty key => mock LLM. Put a real key in .env to use Claude.
+    ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-opus-5-6}
+    RATE_LIMIT_PER_SEC: ${RATE_LIMIT_PER_SEC:-100}
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: scc
+      POSTGRES_PASSWORD: scc
+      POSTGRES_DB: scc
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U scc"]
+      interval: 2s
+      retries: 30
+
+  provider:
+    <<: *app
+    command: ["provider"]
+    ports: ["8081:8081"]
+
+  api:
+    <<: *app
+    command: ["api"]
+    ports: ["8080:8080"]
+    depends_on:
+      db: { condition: service_healthy }
+
+  worker:
+    <<: *app
+    command: ["worker"]
+    deploy:
+      replicas: 2 # two worker processes share one rate limit
+    depends_on:
+      db: { condition: service_healthy }
+      provider: { condition: service_started }
+
+volumes:
+  dbdata:
