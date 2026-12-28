@@ -321,3 +321,63 @@ func TestStatsAndMetricsReflectDelivery(t *testing.T) {
 		t.Fatalf("metrics missing %q:\n%s", want, rec.Body)
 	}
 }
+
+// A message that ends as failed or skipped may still have reached the
+// provider if any attempt timed out or lost the connection. It is counted
+// separately so the dashboard does not call it plainly "failed".
+func TestFailedAfterDroppedAttemptIsMarkedMaybeDelivered(t *testing.T) {
+	s, h := testServer(t)
+	ctx := context.Background()
+	campaign := enqueue(t, s.db, 10)
+	p := NewProvider(1)
+	p.Script = func(key string, attempt int) Fault {
+		var c, user int
+		fmt.Sscanf(key, "campaign-%d-user-%d-", &c, &user)
+		if user <= 5 && attempt == 1 {
+			return Fault{Drop: true} // accepted, response lost
+		}
+		if user == 1 && strings.HasSuffix(key, "-email") {
+			s.db.Exec(ctx, `UPDATE users SET email_opt_in = false WHERE id = 1`) // ends as skipped
+		}
+		return Fault{Status: 500}
+	}
+	w := testWorker(s.db, startProvider(t, p))
+	w.MaxAttempts = 3
+	runUntilDone(t, s.db, campaign, 20*time.Second, w)
+
+	stats, err := campaignStats(ctx, s.db, campaign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Users 1-5 on both channels were accepted once; 6-10 never were.
+	if got := stats["sms"].MaybeDelivered + stats["email"].MaybeDelivered; got != 10 {
+		t.Fatalf("maybe delivered = %d, want 10 (stats sms=%+v email=%+v)", got, *stats["sms"], *stats["email"])
+	}
+	if stats["sms"].Failed != 10 || stats["email"].Failed != 9 || stats["email"].Skipped != 1 {
+		t.Fatalf("unexpected stats sms=%+v email=%+v", *stats["sms"], *stats["email"])
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	if !strings.Contains(rec.Body.String(), `scc_messages_maybe_delivered{channel="sms"} 5`) {
+		t.Fatalf("metrics missing maybe_delivered:\n%s", rec.Body)
+	}
+}
+
+// A refused connection means the request never left: not "maybe delivered".
+func TestUnreachableProviderIsNotMaybeDelivered(t *testing.T) {
+	db := testDB(t)
+	campaign := enqueue(t, db, 3)
+	srv := httptest.NewServer(http.NotFoundHandler())
+	url := srv.URL
+	srv.Close()
+	w := testWorker(db, url)
+	w.MaxAttempts = 2
+	runUntilDone(t, db, campaign, 20*time.Second, w)
+	stats, err := campaignStats(context.Background(), db, campaign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats["sms"].Failed != 3 || stats["sms"].MaybeDelivered != 0 {
+		t.Fatalf("got %+v", *stats["sms"])
+	}
+}

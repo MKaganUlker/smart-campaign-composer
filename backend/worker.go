@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"math/rand"
+	"net"
 	"net/http"
 	"os/signal"
 	"strconv"
@@ -152,6 +153,7 @@ type sendResult struct {
 	permanent  bool // retrying cannot help
 	providerID string
 	retryAfter *time.Duration // from a 429 Retry-After header; nil = use backoff
+	uncertain  bool           // sent, but no answer: the provider may have accepted it
 	err        string
 }
 
@@ -210,8 +212,12 @@ func (w *Worker) post(ctx context.Context, key string, payload map[string]string
 	resp, err := w.client.Do(req)
 	if err != nil {
 		// Timeout or dropped connection: the provider may or may not have
-		// accepted the message. Retrying with the same key is safe.
-		return sendResult{err: err.Error()}
+		// accepted the message. Retrying with the same key is safe. Only a
+		// failed dial (connection refused, unknown host) means the request
+		// certainly never arrived.
+		var op *net.OpError
+		dialFailed := errors.As(err, &op) && op.Op == "dial"
+		return sendResult{err: err.Error(), uncertain: !dialFailed}
 	}
 	defer resp.Body.Close()
 	var out struct {
@@ -237,6 +243,8 @@ func (w *Worker) post(ctx context.Context, key string, payload map[string]string
 
 // record stores the outcome. "AND attempts = $2" fences out a worker whose
 // lease expired and whose message was meanwhile claimed by someone else.
+// maybe_delivered is sticky: once an attempt may have reached the provider,
+// a later "failed" or "skipped" is shown as "maybe delivered".
 func (w *Worker) record(ctx context.Context, m claimed, res sendResult) error {
 	var err error
 	switch {
@@ -247,16 +255,16 @@ func (w *Worker) record(ctx context.Context, m claimed, res sendResult) error {
 		_, err = w.db.Exec(ctx, `UPDATE messages SET status = 'skipped', locked_until = NULL, last_error = $3
 			WHERE id = $1 AND attempts = $2`, m.ID, m.Attempt, res.err)
 	case res.permanent || m.Attempt >= w.MaxAttempts:
-		_, err = w.db.Exec(ctx, `UPDATE messages SET status = 'failed', locked_until = NULL, last_error = $3
-			WHERE id = $1 AND attempts = $2`, m.ID, m.Attempt, res.err)
+		_, err = w.db.Exec(ctx, `UPDATE messages SET status = 'failed', locked_until = NULL, last_error = $3,
+			maybe_delivered = maybe_delivered OR $4 WHERE id = $1 AND attempts = $2`, m.ID, m.Attempt, res.err, res.uncertain)
 	default:
 		delay := w.backoff(m.Attempt)
 		if res.retryAfter != nil {
 			delay = *res.retryAfter
 		}
 		_, err = w.db.Exec(ctx, `UPDATE messages SET status = 'queued', locked_until = NULL, last_error = $3,
-			next_attempt_at = now() + make_interval(secs => $4) WHERE id = $1 AND attempts = $2`,
-			m.ID, m.Attempt, res.err, delay.Seconds())
+			next_attempt_at = now() + make_interval(secs => $4), maybe_delivered = maybe_delivered OR $5
+			WHERE id = $1 AND attempts = $2`, m.ID, m.Attempt, res.err, delay.Seconds(), res.uncertain)
 	}
 	return err
 }

@@ -59,6 +59,11 @@ CREATE TABLE IF NOT EXISTS messages (
 	sent_at         TIMESTAMPTZ,
 	UNIQUE (campaign_id, user_id, channel)
 );
+-- Columns added after the first release: ADD COLUMN IF NOT EXISTS keeps an
+-- existing database volume working.
+-- maybe_delivered: some attempt timed out or lost the connection after the
+-- request was sent, so the provider may have accepted it.
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS maybe_delivered BOOLEAN NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS messages_pending ON messages (channel, next_attempt_at)
 	WHERE status IN ('queued', 'sending');
 

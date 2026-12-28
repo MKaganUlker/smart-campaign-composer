@@ -50,6 +50,11 @@ onUnmounted(() => clearInterval(timer))
       <div class="legend">
         <span v-for="s in STATES" :key="s.key"><i :class="['dot', s.key]" />{{ s.label }}: {{ stats[ch][s.key] }}</span>
       </div>
+      <p v-if="stats[ch].maybe_delivered" class="notice">
+        {{ stats[ch].maybe_delivered }} mesaj başarısız ya da atlandı görünüyor ama teslim edilmiş olabilir:
+        bir denemede sağlayıcıdan cevap gelmedi (zaman aşımı ya da kopan bağlantı).
+        Bu kişilere başka bir yoldan yeniden göndermek çift mesaj olabilir.
+      </p>
     </div>
     <p v-if="error" class="error">{{ error }}</p>
   </section>

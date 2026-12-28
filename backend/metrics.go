@@ -33,6 +33,8 @@ type ChannelStats struct {
 	Skipped        int `json:"skipped"`
 	Retrying       int `json:"retrying"` // queued messages that already failed once
 	SentLastSecond int `json:"sent_last_second"`
+	// Failed or skipped, but some attempt may have reached the provider.
+	MaybeDelivered int `json:"maybe_delivered"`
 }
 
 func campaignStats(ctx context.Context, db querier, campaignID int64) (map[string]*ChannelStats, error) {
@@ -45,9 +47,10 @@ func campaignStats(ctx context.Context, db querier, campaignID int64) (map[strin
 			count(*) FILTER (WHERE status = 'failed'),
 			count(*) FILTER (WHERE status = 'skipped'),
 			count(*) FILTER (WHERE status = 'queued' AND attempts > 0),
-			count(*) FILTER (WHERE sent_at > now() - interval '1 second')
+			count(*) FILTER (WHERE sent_at > now() - interval '1 second'),
+			count(*) FILTER (WHERE status IN ('failed', 'skipped') AND maybe_delivered)
 			FROM messages WHERE campaign_id = $1 AND channel = $2`, campaignID, ch).
-			Scan(&s.Queued, &s.Sending, &s.Sent, &s.Failed, &s.Skipped, &s.Retrying, &s.SentLastSecond)
+			Scan(&s.Queued, &s.Sending, &s.Sent, &s.Failed, &s.Skipped, &s.Retrying, &s.SentLastSecond, &s.MaybeDelivered)
 		if err != nil {
 			return nil, err
 		}
@@ -81,6 +84,13 @@ func (s *server) metrics(w http.ResponseWriter, r *http.Request) {
 		var n int
 		s.db.QueryRow(ctx, `SELECT count(*) FROM messages WHERE channel = $1 AND sent_at > now() - interval '1 second'`, ch).Scan(&n)
 		fmt.Fprintf(&b, "scc_messages_sent_last_second{channel=%q} %d\n", ch, n)
+	}
+
+	b.WriteString("# HELP scc_messages_maybe_delivered Failed or skipped messages that the provider may have accepted (an attempt timed out or lost the connection).\n# TYPE scc_messages_maybe_delivered gauge\n")
+	for _, ch := range []string{"sms", "email"} {
+		var n int
+		s.db.QueryRow(ctx, `SELECT count(*) FROM messages WHERE channel = $1 AND status IN ('failed', 'skipped') AND maybe_delivered`, ch).Scan(&n)
+		fmt.Fprintf(&b, "scc_messages_maybe_delivered{channel=%q} %d\n", ch, n)
 	}
 
 	b.WriteString("# HELP scc_campaigns Campaigns by status.\n# TYPE scc_campaigns gauge\n")
