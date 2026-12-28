@@ -8,7 +8,8 @@ services:
       POSTGRES_USER: scc
       POSTGRES_PASSWORD: scc
       POSTGRES_DB: scc
-    tmpfs: [/var/lib/postgresql/data]
+    # No tmpfs: data is written to disk like in docker-compose.yml. On tmpfs
+    # commits are much faster, which once hid a rate-limit overshoot.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U scc"]
       interval: 1s
