@@ -8,6 +8,7 @@ import DeliveryDashboard from './components/DeliveryDashboard.vue'
 
 const campaigns = ref([])
 const campaign = ref(null)
+const llm = ref('')
 
 async function refreshList() {
   campaigns.value = await api.listCampaigns()
@@ -20,13 +21,19 @@ function show(c) {
   refreshList()
 }
 
-onMounted(refreshList)
+onMounted(async () => {
+  refreshList()
+  llm.value = (await api.info().catch(() => ({ llm: '' }))).llm
+})
 </script>
 
 <template>
   <header>
     <h1>Smart Campaign Composer</h1>
     <span class="muted">Brief → kitle → mesajlar → onay → gönderim</span>
+    <span v-if="llm" :class="['llm', { mock: llm === 'mock' }]">
+      LLM: {{ llm === 'mock' ? 'mock (API anahtarı yok)' : llm.replace('claude:', 'Claude · ') }}
+    </span>
   </header>
   <div class="layout">
     <aside>
@@ -40,7 +47,7 @@ onMounted(refreshList)
     </aside>
 
     <main>
-      <BriefStep v-if="!campaign" @created="show" />
+      <BriefStep v-if="!campaign" :llm="llm" @created="show" />
       <template v-else>
         <section class="card">
           <h2>2. Kitle</h2>
@@ -68,6 +75,8 @@ onMounted(refreshList)
 body { margin: 0; font-family: system-ui, sans-serif; background: #f5f6f8; color: #1d2330; }
 header { display: flex; gap: 16px; align-items: baseline; padding: 14px 24px; background: #1d2330; color: #fff; }
 header h1 { font-size: 18px; margin: 0; }
+.llm { margin-left: auto; font-size: 12px; padding: 2px 8px; border-radius: 4px; background: #12b76a33; }
+.llm.mock { background: #fdb02233; }
 .layout { display: grid; grid-template-columns: 280px 1fr; gap: 20px; padding: 20px 24px; max-width: 1200px; }
 aside ul { list-style: none; padding: 0; margin: 12px 0; }
 aside li { padding: 8px; border-radius: 6px; cursor: pointer; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

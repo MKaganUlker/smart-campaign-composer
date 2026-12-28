@@ -65,3 +65,12 @@ func TestGenerateStreamsContentAndSavesIt(t *testing.T) {
 		t.Fatal("generated content must be saved on the draft")
 	}
 }
+
+func TestInfoTellsWhichLLMIsUsed(t *testing.T) {
+	s, h := testServer(t)
+	s.llmName = "mock"
+	rec, out := doJSON(t, h, "GET", "/api/info", nil)
+	if rec.Code != http.StatusOK || out["llm"] != "mock" {
+		t.Fatalf("got %d %v", rec.Code, out)
+	}
+}

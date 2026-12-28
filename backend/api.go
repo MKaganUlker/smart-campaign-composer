@@ -16,8 +16,9 @@ import (
 )
 
 type server struct {
-	db  *pgxpool.Pool
-	llm LLM
+	db      *pgxpool.Pool
+	llm     LLM
+	llmName string // "mock" or "claude:<model>", shown in the UI
 }
 
 func runAPI(ctx context.Context) {
@@ -27,7 +28,7 @@ func runAPI(ctx context.Context) {
 	}
 	llm, name := newLLM()
 	log.Printf("LLM: %s", name)
-	s := &server{db: db, llm: llm}
+	s := &server{db: db, llm: llm, llmName: name}
 	addr := ":" + env("PORT", "8080")
 	log.Printf("api listening on %s", addr)
 	log.Fatal(http.ListenAndServe(addr, s.routes(env("WEB_DIR", "./web"))))
@@ -37,6 +38,9 @@ func (s *server) routes(webDir string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
 	mux.HandleFunc("GET /metrics", s.metrics)
+	mux.HandleFunc("GET /api/info", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"llm": s.llmName})
+	})
 	mux.HandleFunc("POST /api/campaigns", s.createCampaign)
 	mux.HandleFunc("GET /api/campaigns", s.listCampaigns)
 	mux.HandleFunc("GET /api/campaigns/{id}", s.getCampaign)

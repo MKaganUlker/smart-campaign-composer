@@ -16,6 +16,7 @@ async function request(method, path, body) {
 }
 
 export const api = {
+  info: () => request('GET', '/api/info'),
   listCampaigns: () => request('GET', '/api/campaigns'),
   getCampaign: (id) => request('GET', `/api/campaigns/${id}`),
   createCampaign: (brief) => request('POST', '/api/campaigns', { brief }),

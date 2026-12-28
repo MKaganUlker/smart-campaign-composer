@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { api } from '../api.js'
 
+defineProps({ llm: { type: String, default: '' } })
 const emit = defineEmits(['created'])
 const EXAMPLE = "Son 30 günde sepetine ürün ekleyip alışveriş yapmayan İstanbul'daki kullanıcılara %30 indirim hatırlatması gönder. Samimi ama kısa olsun."
 
@@ -25,7 +26,11 @@ async function submit() {
 <template>
   <section class="card">
     <h2>1. Kampanya isteği</h2>
-    <p class="muted">Ne istediğini doğal dille yaz. Claude bundan bir kitle kuralı çıkarır; kural backend'de doğrulanır.</p>
+    <p class="muted">
+      Ne istediğini doğal dille yaz.
+      {{ llm === 'mock' ? 'Mock LLM (anahtar kelime tabanlı, Claude değil)' : 'Claude' }}
+      bundan bir kitle kuralı çıkarır; kural backend'de doğrulanır.
+    </p>
     <textarea v-model="brief" rows="4" maxlength="2000" placeholder="Örn: Son 30 günde sepetine ürün ekleyip alışveriş yapmayan İstanbul'daki kullanıcılara..." />
     <div class="row">
       <button class="link" @click="brief = EXAMPLE">Örnek brief'i doldur</button>
