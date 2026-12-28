@@ -50,6 +50,9 @@ function stopPolling() {
 // Puts failed messages back in the queue. The server uses the same
 // idempotency key and checks consent again, so a second click is harmless.
 async function retryFailed() {
+  // Two clicks in the same moment both fire before the button is disabled;
+  // the second would overwrite the note with "0 mesaj".
+  if (retrying.value) return
   retrying.value = true
   retryNote.value = ''
   try {
