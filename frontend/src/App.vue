@@ -90,7 +90,7 @@ p.error { padding-left: 12px; }
 .notice { color: #8a5a00; background: #fff7e0; border-radius: 6px; padding: 8px 12px; font-size: 14px; }
 .counter { font-weight: normal; color: #6b7385; }
 .counter.over { color: #b42318; font-weight: 700; }
-.preview { font-size: 13px; color: #4a5568; margin: -4px 0 8px; }
+.preview { font-size: 13px; color: #4a5568; margin: -4px 0 8px; overflow-wrap: anywhere; }
 .brief { font-style: italic; color: #4a5568; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { background: #e8eefc; color: #23409a; padding: 4px 10px; border-radius: 999px; font-size: 13px; }
