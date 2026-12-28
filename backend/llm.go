@@ -139,6 +139,9 @@ func checkBrief(brief string) (string, error) {
 	if brief == "" {
 		return "", &BriefError{Msg: "Brief boş olamaz."}
 	}
+	if !utf8.ValidString(brief) {
+		return "", &BriefError{Msg: "Brief geçerli UTF-8 metin değil; Türkçe karakterler bozulmuş olabilir."}
+	}
 	if utf8.RuneCountInString(brief) > maxBriefRunes {
 		return "", &BriefError{Msg: fmt.Sprintf("Brief en fazla %d karakter olabilir.", maxBriefRunes)}
 	}
