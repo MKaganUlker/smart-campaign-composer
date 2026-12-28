@@ -65,6 +65,7 @@ Rules:
 - Use "unsupported" for OR between conditions ("İstanbul veya ...", "ya da"): conditions are always combined with AND. A list of cities ("İzmir ve Bursa'da") is fine: use city "in".
 - Use "unsupported" for a city that is not in the list above, and name the city.
 - Use "ambiguous" if the brief does not describe an audience, asks for all users, or mentions behaviour without a time window (for example "added to cart" with no period).
+- Use "ambiguous" for vague qualifiers with no measurable definition ("sadık", "aktif", "değerli", "VIP"): ask which condition and threshold they mean. Do not guess a threshold and do not ignore the word.
 - Each time window belongs to the behaviour it modifies: "son 30 günde sepete ekleyen ama son 90 günde alışveriş yapmayan" is last_cart_add within_days 30 AND last_purchase not_within_days 90. Convert weeks to 7 days, months to 30 days, a year to 365 days.
 - "more than N" means gte N+1; "at least N" means gte N.
 - Never invent conditions that the brief does not ask for.`
