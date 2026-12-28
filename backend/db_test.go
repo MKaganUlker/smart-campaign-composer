@@ -41,3 +41,13 @@ func TestSeedCreatesUsers(t *testing.T) {
 		t.Fatalf("expected seeded users, got %d", n)
 	}
 }
+
+// Each process (api, every worker) has its own pool. With the pgx default
+// (one connection per CPU) ten workers on a 12-CPU host exceed PostgreSQL's
+// 100 connections; a fixed cap keeps adding workers safe.
+func TestConnectionPoolIsCapped(t *testing.T) {
+	db := testDB(t)
+	if got := db.Config().MaxConns; got != 8 {
+		t.Fatalf("MaxConns = %d, want 8 (DB_MAX_CONNS default)", got)
+	}
+}

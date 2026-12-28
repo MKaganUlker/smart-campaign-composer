@@ -83,10 +83,18 @@ INSERT INTO rate_limits (channel) VALUES ('sms'), ('email') ON CONFLICT DO NOTHI
 // seeds users if the table is empty. Safe to call from several processes at
 // once thanks to the advisory lock.
 func connectDB(ctx context.Context, url string, seedUsers int) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, fmt.Errorf("database url: %w", err)
+	}
+	// Every process has its own pool. pgx defaults to one connection per CPU,
+	// so a few workers on a large host would use up PostgreSQL's 100
+	// connections. 8 is plenty: a sender holds a connection only for one
+	// short query at a time. api + 10 workers = 88 connections at most.
+	cfg.MaxConns = int32(envInt("DB_MAX_CONNS", 8))
 	var pool *pgxpool.Pool
-	var err error
 	for i := 0; i < 30; i++ {
-		pool, err = pgxpool.New(ctx, url)
+		pool, err = pgxpool.NewWithConfig(ctx, cfg)
 		if err == nil {
 			if err = pool.Ping(ctx); err == nil {
 				break
