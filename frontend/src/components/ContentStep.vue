@@ -74,6 +74,13 @@ async function generate() {
   }
 }
 
+// Server feedback (issues, "İçerik geçersiz.") describes the text as it was;
+// once the user edits it, it no longer applies.
+function onEdit() {
+  serverIssues.value = []
+  error.value = ''
+}
+
 async function approve() {
   approving.value = true
   error.value = ''
@@ -104,17 +111,17 @@ onMounted(() => {
     <label for="sms">SMS
       <span :class="['counter', { over: smsLength > LIMITS.sms }]">{{ smsLength }} / {{ LIMITS.sms }}</span>
     </label>
-    <textarea id="sms" v-model="content.sms" rows="3" :readonly="streaming" @input="serverIssues = []" />
+    <textarea id="sms" v-model="content.sms" rows="3" :readonly="streaming" @input="onEdit" />
     <p class="preview" v-if="content.sms">Önizleme: {{ preview(content.sms) }}</p>
 
     <label for="email-subject">E-posta konusu
       <span :class="['counter', { over: subjectLength > LIMITS.email_subject }]">{{ subjectLength }} / {{ LIMITS.email_subject }}</span>
     </label>
-    <input id="email-subject" v-model="content.email_subject" :readonly="streaming" @input="serverIssues = []" />
+    <input id="email-subject" v-model="content.email_subject" :readonly="streaming" @input="onEdit" />
     <p class="preview" v-if="content.email_subject">Önizleme: {{ preview(content.email_subject) }}</p>
 
     <label for="email-body">E-posta gövdesi</label>
-    <textarea id="email-body" v-model="content.email_body" rows="7" :readonly="streaming" @input="serverIssues = []" />
+    <textarea id="email-body" v-model="content.email_body" rows="7" :readonly="streaming" @input="onEdit" />
     <div class="preview body" v-if="content.email_body">Önizleme:<br />{{ preview(content.email_body) }}</div>
 
     <p class="muted">Sayaçlar, bu kitledeki en uzun ad, soyad ve şehirle kişiselleştirme sonrası uzunluğu gösterir.
