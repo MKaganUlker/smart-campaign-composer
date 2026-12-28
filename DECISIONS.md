@@ -1,0 +1,98 @@
+# Kararlar
+
+Bu belge, kodu yazan Claude Code oturumunda verilen kararları; bakılan alternatifleri ve nedenleri listeler. Hazırlık oturumundan gelen iki öneri (yalnız PostgreSQL; mesaj başına sabit idempotency anahtarı) ayrıca belirtildi; bunlar onaylanmış kararlar olarak değil, tartılacak öneriler olarak gelmişti.
+
+## 1. Tek Go binary, üç rol
+
+- **Karar:** `app api`, `app worker`, `app provider` aynı imajdan çalışır; kod tek `main` paketinde, ~10 dosya.
+- **Alternatifler:** Ayrı servisler/modüller, `internal/` paket katmanları, ayrı web sunucusu (nginx).
+- **Neden:** Kodu az dosyada ve tek yerde okumak kolay; bir build, bir imaj. Frontend'i de API servisi sunuyor, CORS ve ek konteyner yok. Bedeli: paket sınırı olmadığı için disiplin isimlendirme ve dosya ayrımına kalıyor.
+
+## 2. Veri ve kuyruk için yalnız PostgreSQL (hazırlık oturumunun önerisi, kabul edildi)
+
+- **Karar:** Kullanıcılar, kampanyalar, mesaj kuyruğu ve hız sınırı durumu PostgreSQL'de.
+- **Alternatifler:** Redis (kuyruk + hız sınırı), RabbitMQ/NATS, Redis Streams.
+- **Neden:** Onay, kampanya durumunu değiştirmek ve mesajları kuyruğa almak tek transaction'da atomik olur; "kuyruğa girdi ama kampanya onaylanmadı" gibi ara durum yok. `FOR UPDATE SKIP LOCKED` birden çok worker'ın çakışmadan iş almasını sağlar. Mesaj durumu ile kuyruk aynı satır olduğu için pano için ek senkronizasyon gerekmez. Tek bağımlılık, anlatması kolay. **Bedeli:** Saniyede 200 mesaj için fazlasıyla yeterli, ama milyonlarca mesaj/gün ölçeğinde ayrı bir kuyruk ve bölümleme gerekir; mesaj başına birkaç sorgu yapılıyor.
+
+## 3. Kitle kuralı: AND'li koşul listesi ve beyaz liste
+
+- **Karar:** LLM `{"conditions":[{"field","op","value"}]}` üretir. `validateRule` alanı, operatörü, değer tipini ve aralığını kontrol eder, şehri veritabanındaki şehirlere eşler. `Rule.where` sütun adını sabit haritadan alır, değerleri bind parametresi yapar.
+- **Alternatifler:** LLM'e SQL yazdırıp kısıtlamak; AND/OR ağacı; serbest alan adları.
+- **Neden:** LLM metninin SQL'e hiç girmemesi en basit güvenlik garantisi. Düz AND listesi hem modelin üretmesi hem insanın arayüzde okuması için kolay. **Bedeli:** OR ve hariç tutma yok (README sınırlamalar).
+- Boş koşul listesi (tüm kullanıcılar) reddedilir: yanlış anlaşılmış bir brief'in herkese mesaj göndermesi en pahalı hata.
+
+## 4. LLM çıktısını güvenilir yapmak: katı JSON + doğrulama + tek tamir turu
+
+- **Karar:** İstem tek bir JSON nesnesi ister; backend nesneyi ayıklar (``` çitlerini tolere eder), bilinmeyen anahtarları reddederek çözer ve doğrular. Geçersizse doğrulayıcının hata mesajı ve önceki cevap modele bir kez geri verilir.
+- **Alternatifler:** API'nin structured outputs / tool use özelliği; sınırsız tekrar; hiç tekrar yapmamak.
+- **Neden:** Backend doğrulaması her durumda gerekli (şema doğru olsa bile değer yanlış olabilir: bilinmeyen şehir, 161 karakter). Kullanılan Go SDK belgelerinde structured outputs bağlaması gösterilmediği için oturumda tahminle kod yazmak yerine istem + doğrulama seçildi; ileride eklenebilir ve doğrulama yine kalır. Tek tamir turu çoğu biçim hatasını düzeltir; daha fazlası kullanıcıyı bekletir.
+- Model `unsupported` / `ambiguous` dediğinde **tamir yapılmaz**: modeli "bir şey üret" diye zorlamak, uydurma kitleye iter. Kullanıcı açıklamayı görür ve brief'i düzeltir.
+
+## 5. Brief güvenilmeyen girdi
+
+- **Karar:** Brief `<brief>` etiketleri içinde verilir, istem içindeki talimatları izlememesi söylenir; uzunluk (2000) ve UTF-8 kontrol edilir.
+- **Neden:** İstem talimatı tek başına güvence değildir; asıl koruma, çıktının yalnız beyaz listedeki kurala dönüşebilmesi. Prompt injection en kötü ihtimalle geçerli ama istenmeyen bir kural üretebilir; bu yüzden kural ve kişi sayısı onaydan önce insana gösterilir.
+- UTF-8 kontrolü, Windows terminalinden gönderilen bozuk karakterli bir brief'in sessizce yanlış kurala (İstanbul'un düşmesi) dönüştüğü görülünce eklendi.
+
+## 6. Karakter sınırı kişiselleştirmeden sonra, kitledeki en uzun değerle
+
+- **Karar:** Onayda her değişken, kitledeki en uzun değeriyle doldurulup ölçülür. Gönderimde gerçek metin tekrar ölçülür (aşarsa `failed`, normalde hiç olmamalı). Arayüz sayacı aynı en kötü durumu gösterir. Sayım Unicode karakter üzerinden.
+- **Alternatifler:** Şablonu olduğu gibi saymak (`{{first_name}}` 14 karakter); sabit bir "ad en fazla N karakter" varsayımı; gönderimde kesmek; alıcı başına farklı metin.
+- **Neden:** Şablonu saymak hem fazla (kısa isimlerde) hem eksik (uzun isimlerde) sonuç verir. Kitledeki gerçek en uzun değer, sınırın her alıcı için tutacağını garanti eder. Kesmek, onaylanmamış bir metin göndermek demektir. GSM-7/UCS-2 segmentleri kapsam dışı bırakıldı (case "160 karakter" diyor).
+
+## 7. Mesaj başına sabit idempotency anahtarı (hazırlık oturumunun önerisi, kabul edildi)
+
+- **Karar:** Anahtar `campaign-<id>-user-<id>-<kanal>`; bütün denemelerde ve bütün worker'larda aynı. Sağlayıcı aynı anahtarı ikinci kez teslim etmez, ilk mesaj kimliğini döner.
+- **Alternatifler:** Deneme başına yeni anahtar; gönderimden önce veritabanına "gönderildi" yazıp hiç tekrar etmemek (en fazla bir kez); belirsiz durumda sağlayıcıya durum sorgusu.
+- **Neden:** "Kabul etti ama bağlantı koptu" ve "gönderdi ama sonucu yazamadan çöktü" durumlarında worker mesajın gidip gitmediğini bilemez. En fazla bir kez yaklaşımı mesaj kaybeder; deneme başına yeni anahtar çift mesaj üretir. En az bir kez gönderip sağlayıcıda tekilleştirmek ikisini de çözer. Anahtar mesaj satırının id'si yerine iş anlamından türetildi: "aynı kampanya, aynı kişi, aynı kanal" tam olarak "aynı mesaj" demek. **Varsayım:** Gerçek sağlayıcı idempotency anahtarını destekliyor (çoğu e-posta/SMS API'si destekler); desteklemiyorsa durum sorgusu gerekir.
+
+## 8. Lease ve fencing ile çökme kurtarma
+
+- **Karar:** Claim, `locked_until` ile 30 saniyelik lease verir ve `attempts`'i artırır. Süresi dolan `sending` satırları yeniden alınabilir. Sonuç `WHERE attempts = <bu deneme>` ile yazılır.
+- **Alternatifler:** HTTP çağrısı boyunca transaction ve satır kilidi tutmak; advisory lock; ayrı bir "heartbeat".
+- **Neden:** HTTP çağrısı sırasında transaction açık tutmak bağlantı havuzunu tüketir ve kilitler uzar. Lease basit ve çökme durumunda kendiliğinden iyileşir; `attempts` aynı zamanda fencing token olduğu için geç kalan worker'ın yazması etkisiz kalır.
+
+## 9. Ortak hız sınırı: veritabanında "sonraki boş slot", eşit aralık, %5 pay
+
+- **Karar:** `rate_limits` tablosunda kanal başına tek satır. Her gönderim tek bir `UPDATE ... RETURNING` ile sıradaki slotu alır, veritabanı saatine göre ne kadar bekleyeceğini öğrenir ve bekler. Slot aralığı `1s / limit × 1,05`.
+- **Alternatifler:** Takvim saniyesi başına sayaç (sabit pencere); Redis token bucket; her worker'a `limit / worker sayısı` vermek; sağlayıcının 429'larına güvenmek.
+- **Neden:** Sabit pencere iki saniyenin sınırında 1 saniye içinde 200 gönderime izin verir. Worker başına pay, worker sayısı değişince bozulur ve dışarıdan yapılandırma ister. Tek satırlık slot zamanlayıcısı bütün süreçler arasında ortaktır, eşit aralık sayesinde kayan pencerede de sınırı korur ve tek saat (veritabanı saati) kullanır. **%5 pay:** ilk ölçümde, slotlar tam 10 ms aralıklıyken, sağlayıcı tarafında bazen 101 istek görüldü; slot alma ile isteğin varması arasındaki birkaç milisaniyelik oynama yeterliydi. Gerçek sağlayıcı da varışa göre sayacağı için pay bırakıldı.
+- **Bulgu:** Go'nun `http.Transport`'u `Idempotency-Key` başlıklı istekleri tekrar oynatılabilir sayar ve yeniden kullanılan bağlantı koptuğunda isteği **kendiliğinden yeniden gönderir**. Bu, hız sınırlayıcıyı atlıyordu (hata enjeksiyonlu testte pencere başına 107 istek). İstek gövdesi `GetBody` olmadan verilerek bu otomatik tekrar kapatıldı; her deneme sınırlayıcıdan ve kayıttan geçer.
+
+## 10. Retry stratejisi
+
+- **Karar:** 429: `Retry-After` uygulanır (saniye ya da HTTP tarihi; geçmiş tarih "hemen"); başlık yoksa geri çekilme. 5xx, zaman aşımı, kopan bağlantı: üstel geri çekilme 1 s'den 60 s'ye, ±%20 jitter. Diğer 4xx: kalıcı hata, tekrar yok. En fazla 8 deneme, sonra `failed`.
+- **Neden:** Jitter, aynı anda hata alan mesajların aynı anda geri gelmesini önler. Tekrarlar da hız sınırlayıcıdan geçer, böylece retry fırtınası sınırı aşamaz.
+
+## 11. İzin iki kez kontrol edilir
+
+- **Karar:** Onayda yalnız izinli kullanıcılar kuyruğa alınır; worker her denemede, hız slotunu bekledikten sonra ve HTTP çağrısından hemen önce izni veritabanından yeniden okur. İzin yoksa `skipped`.
+- **Neden:** Onay ile gönderim arasında (kuyruk beklemesi, retry geri çekilmesi) izin geri çekilebilir. Kontrolü slot beklemesinden sonra yapmak, aradaki boşluğu birkaç milisaniyeye indirir.
+
+## 12. Çift onay
+
+- **Karar:** Onay, kampanya satırını `FOR UPDATE` ile kilitler; yalnız `draft` → `approved` geçişi mesaj ekler. Ayrıca `UNIQUE (campaign_id, user_id, channel)` + `ON CONFLICT DO NOTHING`. İkinci onay 200 ve `already_approved: true` döner.
+- **Alternatifler:** İkinci onaya 409 dönmek; istemci tarafında düğmeyi kilitlemek.
+- **Neden:** Çift tıklama ya da ağ tekrarı kullanıcı hatası değildir; aynı sonucu dönmek istemciyi basitleştirir. Kısıt, kod hatasına karşı ikinci savunma.
+
+## 13. Canlı izleme ve stream
+
+- **Karar:** Metin üretimi Server-Sent Events ile akar (POST olduğu için `fetch` ile okunur). Gönderim panosu saniyede bir `GET /api/campaigns/{id}` sorgular. Metrikler Prometheus metin biçiminde, kuyruk sayıları veritabanından.
+- **Alternatifler:** Pano için SSE/WebSocket; LISTEN/NOTIFY.
+- **Neden:** Pano verisi zaten veritabanında ve saniyelik güncelleme yeterli; polling en az kodla doğru sonuç verir. Kuyruk metrikleri veritabanından geldiği için bütün worker süreçlerini kapsar.
+
+## 14. Mock LLM ve eval
+
+- **Karar:** Mock LLM anahtar kelime tabanlı; Claude'a sorulan JSON biçiminde cevap verir, böylece istem dışındaki bütün akış (çözme, doğrulama, tamir, stream) testte gerçek kodla çalışır. Eval seti `backend/evals/cases.json`; `make test` içinde mock ile, `make eval-claude` ile gerçek modelle çalışır.
+- **Neden:** Testler anahtarsız çalışmalı. Mock'un eval'i geçmesi modelin kalitesini kanıtlamaz; bu README'de açıkça yazıyor. Tamir döngüsü ve kötü model davranışı (uydurma alan, `sql` anahtarı, JSON olmayan cevap) ayrıca senaryolu sahte LLM ile test edildi.
+
+## 15. Model ve istek ayarları
+
+- **Karar:** Varsayılan `claude-opus-5-6`, `effort: low`, streaming, `ANTHROPIC_MODEL` ile değiştirilebilir. `refusal` ve `max_tokens` duruş nedenleri hata sayılır.
+- **Alternatifler:** Daha ucuz Sonnet/Haiku.
+- **Neden:** Kullanılan SDK rehberinin varsayılanı Opus 5.6; görev kısa ve yapılandırılmış olduğu için düşük effort. Maliyet önemliyse model değişkenle değiştirilir; eval-claude ile karşılaştırılabilir (denenmedi).
+
+## 16. Testler gerçek PostgreSQL'e karşı
+
+- **Karar:** Go testleri geçici bir PostgreSQL konteynerine karşı çalışır; kuyruk, kilit ve hız sınırı davranışı taklit edilmez. Mock sağlayıcı testlerde süreç içinde çalışır ve teslimatları sayar.
+- **Neden:** `SKIP LOCKED`, lease, `UNIQUE` ve slot zamanlayıcısı ancak gerçek veritabanında anlamlı test edilir. Sağlayıcı tarafında saymak, "çift mesaj yok" iddiasını worker'ın kendi kayıtlarından bağımsız kanıtlar.
