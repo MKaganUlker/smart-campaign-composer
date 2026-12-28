@@ -116,11 +116,15 @@ func (m claimed) idempotencyKey() string {
 
 // claim takes one due message (or one whose lease expired) for this channel.
 // SKIP LOCKED lets many workers claim different rows without waiting.
+// Taking over an expired lease means the previous worker died somewhere in
+// deliver(), possibly after the provider accepted the message, so the row is
+// marked maybe_delivered ("status" in SET is the old value).
 func (w *Worker) claim(ctx context.Context, channel string) (claimed, bool, error) {
 	m := claimed{Channel: channel}
 	err := w.db.QueryRow(ctx, `
 		UPDATE messages SET status = 'sending', attempts = attempts + 1,
-			locked_until = now() + make_interval(secs => $2)
+			locked_until = now() + make_interval(secs => $2),
+			maybe_delivered = maybe_delivered OR status = 'sending'
 		WHERE id = (
 			SELECT id FROM messages
 			WHERE channel = $1 AND (

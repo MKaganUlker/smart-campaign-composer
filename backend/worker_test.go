@@ -443,3 +443,45 @@ func TestRetryFailedRequeuesOnlyFailedMessages(t *testing.T) {
 		}
 	}
 }
+
+// A worker that crashes mid-send may have reached the provider. When another
+// worker takes over the expired lease, the message is marked maybe-delivered,
+// so a later "failed" is not shown as certainly undelivered.
+func TestTakingOverExpiredLeaseMarksMaybeDelivered(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	campaign := enqueue(t, db, 1)
+	p := NewProvider(1)
+	p.Script = func(key string, attempt int) Fault {
+		if attempt == 1 {
+			return Fault{} // the crashed worker's request was accepted
+		}
+		return Fault{Status: 500}
+	}
+	url := startProvider(t, p)
+
+	a := testWorker(db, url)
+	a.Lease = 300 * time.Millisecond
+	m, ok, err := a.claim(ctx, "sms")
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	a.deliver(ctx, m) // ...and crashes before record()
+	time.Sleep(400 * time.Millisecond)
+
+	b := testWorker(db, url)
+	b.MaxAttempts = 2
+	runUntilDone(t, db, campaign, 10*time.Second, b)
+
+	var status string
+	var maybe bool
+	db.QueryRow(ctx, `SELECT status, maybe_delivered FROM messages WHERE campaign_id = $1 AND channel = 'sms'`, campaign).Scan(&status, &maybe)
+	if status != "failed" || !maybe {
+		t.Fatalf("status=%s maybe_delivered=%v, want failed and true", status, maybe)
+	}
+	var emailMaybe bool // never claimed twice: must stay unmarked
+	db.QueryRow(ctx, `SELECT maybe_delivered FROM messages WHERE campaign_id = $1 AND channel = 'email'`, campaign).Scan(&emailMaybe)
+	if emailMaybe {
+		t.Fatal("email was not taken over from a crashed worker but is marked")
+	}
+}
