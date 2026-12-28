@@ -13,7 +13,7 @@ Smart Campaign Composer: brief -> LLM audience rule -> streamed SMS/email copy -
   - `segment.go` rule whitelist + SQL builder, `llm.go` prompts/parsing/repair, `llm_mock.go`, `llm_claude.go`
   - `content.go` variables and length limits, `api.go` HTTP, `worker.go` queue/retry, `ratelimit.go`, `provider.go` mock provider, `metrics.go`
   - `evals/cases.json` brief eval set (`eval_test.go`)
-- `frontend/` Vue 3 + Vite, no router/store. `src/content.js` holds pure helpers with tests. `GET /api/info` tells the UI which LLM runs.
+- `frontend/` Vue 3 + Vite, no router/store. `src/content.js` and `src/api.js` hold the testable logic (`*.test.js`). `GET /api/info` tells the UI which LLM runs.
 
 ## Rules
 - Code, comments, commit messages: English. User-facing strings (UI, API error messages): Turkish. README/DECISIONS: Turkish.
@@ -22,4 +22,7 @@ Smart Campaign Composer: brief -> LLM audience rule -> streamed SMS/email copy -
 - Every message send uses the fixed key `campaign-<id>-user-<id>-<channel>`; never generate a new key on retry.
 - All sends go through `rateLimiter.wait`; do not add HTTP-level retries (see comment in `worker.post`).
 - Write the failing test first for queue, consent, rate-limit and length behaviour. Tests must not bind-mount source.
+- Schema changes: add columns with `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` in `db.go`; existing database volumes must keep working.
+- Request bodies go through `decodeBody` (UTF-8 and NUL checks); internal errors through `serverError`, never `err.Error()` to the client.
+- Windows: run Docker from Git Bash with `MSYS_NO_PATHCONV=1` and `$(pwd -W)`, from PowerShell with `${PWD}`.
 - Keep it small: no new services or layers without a reason in DECISIONS.md.

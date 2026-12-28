@@ -99,3 +99,44 @@ Bu belge, kodu yazan Claude Code oturumunda verilen kararları; bakılan alterna
 
 - **Karar:** Go testleri geçici bir PostgreSQL konteynerine karşı çalışır; kuyruk, kilit ve hız sınırı davranışı taklit edilmez. Mock sağlayıcı testlerde süreç içinde çalışır ve teslimatları sayar.
 - **Neden:** `SKIP LOCKED`, lease, `UNIQUE` ve slot zamanlayıcısı ancak gerçek veritabanında anlamlı test edilir. Sağlayıcı tarafında saymak, "çift mesaj yok" iddiasını worker'ın kendi kayıtlarından bağımsız kanıtlar.
+
+## Uçtan uca test bulgularından sonra (17-22)
+
+Aday uygulamayı ayrı bir oturuma uçtan uca test ettirdi. Bulguların düzeltilmesini isteyen mesajı, adayın isteğiyle çalışan başka bir Claude oturumu yazdı. Mesajdan gelen yönlendirmeler ("mesaj satırında bir işaret, yeni durum makinesi yok", "`ADD COLUMN IF NOT EXISTS`", "düzenlemeleri kaydet ya da en azından sormadan silme; basit olanı seç") aşağıda ayrıca belirtildi. Kalan seçimler kodu yazan oturumundur.
+
+## 17. İstek gövdesi JSON çözülmeden önce kontrol edilir
+
+- **Karar:** `decodeBody` gövdeyi en fazla 1 MB okur, baytların geçerli UTF-8 olduğunu çözmeden önce kontrol eder, çözdükten sonra metin alanlarında NUL arar; ikisinde de 400 döner. Sunucu hataları loglanır, istemciye genel bir Türkçe mesaj gider.
+- **Alternatifler:** Yalnız brief'i çözdükten sonra kontrol etmek (eski hâli); NUL'u sessizce silmek.
+- **Neden:** `encoding/json` bozuk baytı U+FFFD'ye çevirir; çözdükten sonra yapılan UTF-8 kontrolü hep geçer. Bu yüzden CP1254 ile gönderilen "İstanbul" şehri düşüyor ve daha geniş kitle seçiliyordu. Var olan birim test fonksiyonu doğrudan çağırdığı için bunu göremiyordu; yeni test HTTP üzerinden. NUL'u silmek, kullanıcının gönderdiğinden farklı bir metni onaylamak olurdu.
+
+## 18. "Teslim edilmiş olabilir" işareti
+
+- **Karar:** `messages.maybe_delivered` sütunu. İstek gönderildikten sonra zaman aşımı ya da kopan bağlantıyla biten her deneme işareti koyar, işaret silinmez. `failed` ya da `skipped` olup işareti olan mesajlar pano ve `/metrics`'te ayrı sayılır. Bağlantı hiç kurulamadıysa (`dial` hatası) işaret konmaz. Sütunu "mesaj satırında bir işaret" önerisi belirledi.
+- **Alternatifler:** Yeni bir durum (`uncertain`) eklemek; sağlayıcıya durum sorgusu.
+- **Neden:** Yeni durum, kuyruk sorgularını ve durum geçişlerini değiştirirdi. İşaret yalnız gösterimi etkiler. Mock sağlayıcıda durum sorgusu yok; gerçek sağlayıcıda varsa doğru çözüm odur.
+
+## 19. Başarısızları elle yeniden gönderme
+
+- **Karar:** `POST /api/campaigns/{id}/retry-failed` ve panoda düğme. Yalnız o an `failed` olan satırlar `queued` olur ve `retry_from = attempts` ile yeni bir 8 denemelik hak alır. Gönderim yolu değişmez.
+- **Alternatifler:** `attempts`'i sıfırlamak; deneme sınırını kaldırmak ya da çok uzatmak; `skipped` mesajları da kuyruğa almak.
+- **Neden:** `attempts` aynı zamanda fencing token'dır (bkz. 8). Sıfırlansa, lease'i çok önce dolmuş bir worker'ın eski deneme numarası tekrar geçerli olabilirdi; ayrı sütun bunu önler. Sınırsız deneme, kalıcı bir sorunda kuyruğu sonsuza kadar meşgul eder; arızanın bittiğine insan karar verir. `skipped` bir izin kararıdır, yeniden gönderilmez. Tıklama çift olsa da güvenlidir: ikinci çağrı `failed` satır bulmaz, anahtar aynıdır ve sağlayıcı tekrarı teslim etmez.
+- **Şema değişikliği:** iki sütun da `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` ile eklenir (mesajın isteği). Böylece var olan veritabanı volume'üyle kurulum da açılır. Ayrı bir migration aracı eklenmedi.
+
+## 20. Düzenlenen metin
+
+- **Karar:** "Yeniden üret", elle değiştirilmiş metni silmeden önce onay ister. Yarıda kesilen ya da hata veren üretimde önceki metin geri konur. Akış `done` olmadan bittiyse istemci bunu hata sayar, tamamlanmamış metin onaylanamaz. Düzenlemeler sunucuya kaydedilmez.
+- **Alternatifler:** Taslak içeriği kaydeden bir endpoint (ör. `PUT /api/campaigns/{id}/content`) ve otomatik kayıt.
+- **Neden:** Mesaj "basit olanı seç" diyordu. Kaydetme yeni bir endpoint, kayıt zamanlaması ve çakışma sorusu getirir. Onay sormak, veri kaybının sessiz olmasını önler ve tek satırdır. Yenilemede kaybolma README'de sınırlama olarak yazıldı.
+
+## 21. Süreç başına bağlantı havuzu: 8
+
+- **Karar:** `DB_MAX_CONNS`, varsayılan 8.
+- **Alternatifler:** pgx varsayılanı (CPU sayısı kadar); PgBouncer.
+- **Neden:** 12 CPU'lu makinede 10 worker PostgreSQL'in 100 bağlantısını tüketti. Bir gönderici bağlantıyı yalnız kısa sorgular için tutar; 3 worker'ın tek 8'lik havuzu paylaştığı hız testi yine 97/s ölçtü. Ayrı bir bağlantı havuzlayıcı yeni bir servis olurdu.
+
+## 22. Mock'ta yer adları ve tutarlar
+
+- **Karar:** Mock 81 il adını bilir; veride olmayan bir il geçerse brief adıyla reddedilir. Şehir yalnız tam kelime ya da bilinen bir ekle ("-lı/-lu", "-da/-de/-daki", "-ya", "-nın") eşleşir. Tutar yalnız "harca-" ile birlikteyse toplam harcama sayılır, binlik ayırıcı ("3.000") okunur. "Sepet tutarı" ve "sepetten çıkarma / boşaltma" desteklenmeyen kriter olarak adlandırılır. "Sipariş vermeyen" tanınır.
+- **Alternatifler:** İlçe listesi eklemek; her tutar ifadesi için kalıp yazmak.
+- **Neden:** Mesaj "mock'u sonsuz kalıba çevirme, emin olmadığında reddetsin" diyordu. İl listesi sonludur ve en sık hatayı (şehrin düşmesi) kapatır. İlçeler ve diğer düşen nitelikler README'de sınırlama olarak yazıldı. Eşleşmeyen tutar, var olan "artan sayı varsa reddet" kuralına takılır; yeni bir kural gerekmez.
