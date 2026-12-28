@@ -38,7 +38,8 @@ func TestEval(t *testing.T) {
 	var cases []struct {
 		Brief       string      `json:"brief"`
 		Conditions  []Condition `json:"conditions"`
-		ExpectError string      `json:"expect_error"`
+		ExpectError string      `json:"expect_error"`   // why an error is expected
+		ErrContains string      `json:"error_contains"` // text the user-facing message must contain
 	}
 	if err := json.Unmarshal(raw, &cases); err != nil {
 		t.Fatal(err)
@@ -54,6 +55,8 @@ func TestEval(t *testing.T) {
 			problem = fmt.Sprintf("expected an error (%s), got rule %v", c.ExpectError, ruleKey(rule))
 		case c.ExpectError != "" && !isBriefError(err):
 			problem = fmt.Sprintf("expected a BriefError, got %v", err)
+		case c.ErrContains != "" && !strings.Contains(err.Error(), c.ErrContains):
+			problem = fmt.Sprintf("error message should mention %q, got %q", c.ErrContains, err.Error())
 		case c.ExpectError == "" && err != nil:
 			problem = "unexpected error: " + err.Error()
 		case c.ExpectError == "":

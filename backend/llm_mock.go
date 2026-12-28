@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -43,10 +44,20 @@ func (m mockLLM) Complete(ctx context.Context, req LLMRequest, onDelta func(stri
 }
 
 var (
-	reDays     = regexp.MustCompile(`son (\d+) gun`)
-	reMinOrder = regexp.MustCompile(`en az (\d+) siparis`)
-	reMinSpent = regexp.MustCompile(`(\d+) tl(?:'?den)? (?:uzeri|fazla)`)
 	reDiscount = regexp.MustCompile(`%\s?(\d{1,2})|(\d{1,2})\s?%`)
+	reWindow   = regexp.MustCompile(`son (\d+|bir) (gun|hafta|ay|yil)`)
+	reMinOrder = regexp.MustCompile(`en az (\d+) siparis`)
+	reMaxOrder = regexp.MustCompile(`en fazla (\d+) siparis`)
+	reMoreThan = regexp.MustCompile(`(\d+) (?:den|dan|ten|tan) fazla siparis`)
+	reMinSpent = regexp.MustCompile(`(\d+) ?tl(?: ?den| ?dan)? (?:uzeri|fazla|ustu)`)
+	reNever    = regexp.MustCompile(`hic (?:alisveris yapma|siparis verme)`)
+	reNoBuy    = regexp.MustCompile(`(?:alisveris yapma|satin alma|siparis verme)(?:yan|mis)`)
+	reBuy      = regexp.MustCompile(`alisveris yapan|alisveris yapmis|satin alan|siparis veren`)
+	reCart     = regexp.MustCompile(`sepet`)
+	reNumber   = regexp.MustCompile(`\d+(?: \S+){0,2}`)
+	reOr       = regexp.MustCompile(` (?:veya|ya da|yahut) `)
+	reExclude  = regexp.MustCompile(`disinda|haric`)
+	reLocative = regexp.MustCompile(`(\p{Lu}\p{L}+)'(?:da|de|ta|te)`)
 )
 
 // Criteria the data has no field for (pattern on the ASCII-folded brief).
@@ -59,22 +70,35 @@ var unsupported = []struct {
 	{regexp.MustCompile(`dogum gun`), "doğum günü"},
 	{regexp.MustCompile(`\b(push|whatsapp|bildirim)`), "bu kanal"},
 	{regexp.MustCompile(`kategori`), "ürün kategorisi"},
+	{regexp.MustCompile(`\biade`), "iade"},
 }
 
 var injectionPhrases = []string{"talimat", "ignore", "sql", "tum kullanici", "herkese", "butun kullanici"}
 
+func reject(status, reason string) map[string]any {
+	return map[string]any{"status": status, "reason": reason}
+}
+
+// mockSegment recognises a few phrasings. Every recognised phrase is blanked
+// out of a working copy; anything that looks like a criterion but is left
+// over (a stray number, a time window with no behaviour) makes the mock
+// refuse instead of silently dropping that part and widening the audience.
 func mockSegment(brief string) map[string]any {
 	text := " " + asciiLower(strings.ReplaceAll(brief, "'", " ")) + " "
 	for _, p := range injectionPhrases {
 		if strings.Contains(text, p) {
-			return map[string]any{"status": "ambiguous",
-				"reason": "Brief belirli bir kitle tanımlamıyor (tüm kullanıcılar ya da talimat içeren metin). Lütfen şehir, sepet veya alışveriş geçmişi gibi bir kriter yazın."}
+			return reject("ambiguous", "Brief belirli bir kitle tanımlamıyor (tüm kullanıcılar ya da talimat içeren metin). Lütfen şehir, sepet veya alışveriş geçmişi gibi bir kriter yazın.")
 		}
+	}
+	if reOr.MatchString(text) {
+		return reject("unsupported", "Koşulları \"veya\" ile birleştirmek desteklenmiyor; kural yalnız VE ile bağlı koşullardan oluşur. Her grup için ayrı kampanya oluşturun.")
+	}
+	if reExclude.MatchString(text) {
+		return reject("unsupported", "Hariç tutma (\"... dışında\", \"... hariç\") desteklenmiyor; kural yalnız dahil edilecek kitleyi tanımlayabilir.")
 	}
 	for _, u := range unsupported {
 		if u.pattern.MatchString(text) {
-			return map[string]any{"status": "unsupported",
-				"reason": "Sistemde " + u.label + " bilgisi yok; bu kritere göre kitle oluşturulamaz."}
+			return reject("unsupported", "Sistemde "+u.label+" bilgisi yok; bu kritere göre kitle oluşturulamaz.")
 		}
 	}
 
@@ -90,43 +114,107 @@ func mockSegment(brief string) map[string]any {
 	} else if len(found) > 1 {
 		conds = append(conds, Condition{"city", "in", found})
 	}
+	if len(found) == 0 {
+		// "Trabzon'daki": a place name we do not have.
+		if m := reLocative.FindStringSubmatch(brief); m != nil {
+			return reject("unsupported", fmt.Sprintf("%q sistemde kayıtlı bir şehir değil. Desteklenen şehirler: %s.", m[1], strings.Join(cities, ", ")))
+		}
+	}
 
-	days := 0
-	if m := reDays.FindStringSubmatch(text); m != nil {
-		days, _ = strconv.Atoi(m[1])
+	// work is text with every recognised phrase replaced by spaces (same
+	// length, so positions stay comparable).
+	work := text
+	consume := func(re *regexp.Regexp) [][]int {
+		idx := re.FindAllStringSubmatchIndex(work, -1)
+		for _, m := range idx {
+			work = work[:m[0]] + strings.Repeat(" ", m[1]-m[0]) + work[m[1]:]
+		}
+		return idx
 	}
-	mentionsCart := strings.Contains(text, "sepet")
-	noPurchase := regexp.MustCompile(`(alisveris yapma|satin alma|siparis verme)(yan|mis|mamis)`).MatchString(text)
-	purchase := !noPurchase && regexp.MustCompile(`(alisveris yapan|satin alan|siparis veren)`).MatchString(text)
-	neverPurchased := strings.Contains(text, "hic alisveris yapmamis") || strings.Contains(text, "hic siparis vermemis")
+	number := func(m []int) int {
+		n, _ := strconv.Atoi(text[m[2]:m[3]])
+		return n
+	}
 
-	if (mentionsCart || ((noPurchase || purchase) && !neverPurchased)) && days == 0 {
-		return map[string]any{"status": "ambiguous",
-			"reason": "Davranış için zaman aralığı belirtilmemiş. Örneğin \"son 30 günde\" gibi bir süre ekleyin."}
+	consume(reDiscount)
+	for _, m := range consume(reMinOrder) {
+		conds = append(conds, Condition{"total_orders", "gte", number(m)})
 	}
-	if mentionsCart {
-		conds = append(conds, Condition{"last_cart_add", "within_days", days})
+	for _, m := range consume(reMoreThan) {
+		conds = append(conds, Condition{"total_orders", "gte", number(m) + 1})
 	}
-	switch {
-	case neverPurchased:
+	for _, m := range consume(reMaxOrder) {
+		conds = append(conds, Condition{"total_orders", "lte", number(m)})
+	}
+	for _, m := range consume(reMinSpent) {
+		conds = append(conds, Condition{"total_spent", "gte", number(m)})
+	}
+
+	type window struct{ pos, days int }
+	var windows []window
+	for _, m := range consume(reWindow) {
+		n := 1
+		if text[m[2]:m[3]] != "bir" {
+			n, _ = strconv.Atoi(text[m[2]:m[3]])
+		}
+		unit := map[string]int{"gun": 1, "hafta": 7, "ay": 30, "yil": 365}[text[m[4]:m[5]]]
+		windows = append(windows, window{m[0], n * unit})
+	}
+	if m := reNumber.FindString(work); m != "" {
+		return reject("ambiguous", fmt.Sprintf("Brief'teki %q ifadesi bilinen bir kitle kriterine karşılık gelmiyor. Anlaşılmayan bir koşulu atlayıp daha geniş bir kitleye göndermemek için durduruldu.", strings.TrimSpace(m)))
+	}
+
+	// Each behaviour takes the closest time window written before it
+	// ("son 30 günde sepete ekleyen ama son 90 günde alışveriş yapmayan").
+	used := map[int]bool{}
+	windowFor := func(pos int) int {
+		best := -1
+		for i, w := range windows {
+			if w.pos < pos {
+				best = i
+			}
+		}
+		if best < 0 && len(windows) == 1 {
+			best = 0
+		}
+		if best < 0 {
+			return 0
+		}
+		used[best] = true
+		return windows[best].days
+	}
+	noWindow := reject("ambiguous", "Davranış için zaman aralığı belirtilmemiş. Örneğin \"son 30 günde\" gibi bir süre ekleyin.")
+
+	if consume(reNever) != nil {
 		conds = append(conds, Condition{"total_orders", "eq", 0})
-	case noPurchase:
-		conds = append(conds, Condition{"last_purchase", "not_within_days", days})
-	case purchase:
-		conds = append(conds, Condition{"last_purchase", "within_days", days})
 	}
-	if m := reMinOrder.FindStringSubmatch(text); m != nil {
-		n, _ := strconv.Atoi(m[1])
-		conds = append(conds, Condition{"total_orders", "gte", n})
+	behaviours := []struct {
+		re        *regexp.Regexp
+		field, op string
+	}{
+		{reCart, "last_cart_add", "within_days"},
+		{reNoBuy, "last_purchase", "not_within_days"},
+		{reBuy, "last_purchase", "within_days"},
 	}
-	if m := reMinSpent.FindStringSubmatch(text); m != nil {
-		n, _ := strconv.Atoi(m[1])
-		conds = append(conds, Condition{"total_spent", "gte", n})
+	for _, b := range behaviours {
+		idx := consume(b.re)
+		if idx == nil {
+			continue
+		}
+		days := windowFor(idx[0][0])
+		if days == 0 {
+			return noWindow
+		}
+		conds = append(conds, Condition{b.field, b.op, days})
+	}
+	for i := range windows {
+		if !used[i] {
+			return reject("ambiguous", "Brief'teki süre hiçbir davranışa (sepete ekleme, alışveriş) bağlanamadı. Sürenin hangi davranış için olduğunu yazın.")
+		}
 	}
 
 	if len(conds) == 0 {
-		return map[string]any{"status": "ambiguous",
-			"reason": "Brief'te hedef kitle tanımlanmamış. Şehir, sepet veya alışveriş geçmişine göre bir kitle yazın."}
+		return reject("ambiguous", "Brief'te hedef kitle tanımlanmamış. Şehir, sepet veya alışveriş geçmişine göre bir kitle yazın.")
 	}
 	return map[string]any{"status": "ok", "summary": "Mock LLM tarafından brief'ten çıkarılan kitle", "conditions": conds}
 }

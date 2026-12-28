@@ -59,8 +59,14 @@ Each condition is {"field":..., "op":..., "value":...}. Conditions are combined 
 - total_spent: total money spent in TL. op "gte" or "lte". value: number
 
 Rules:
-- Use "unsupported" if the brief needs data that is not listed above (age, gender, birthday, product category, app usage, other channels such as push or WhatsApp, etc.).
+- Every part of the audience in the brief must be expressed by a condition. If any part cannot be expressed, answer "unsupported" and name that part. Never drop a part and return a wider audience.
+- Use "unsupported" if the brief needs data that is not listed above (age, gender, birthday, product category, returns, reviews, app usage, other channels such as push or WhatsApp, etc.).
+- Use "unsupported" for exclusions ("İstanbul dışındaki", "Ankara hariç", "not in X"): conditions can only include, not exclude.
+- Use "unsupported" for OR between conditions ("İstanbul veya ...", "ya da"): conditions are always combined with AND. A list of cities ("İzmir ve Bursa'da") is fine: use city "in".
+- Use "unsupported" for a city that is not in the list above, and name the city.
 - Use "ambiguous" if the brief does not describe an audience, asks for all users, or mentions behaviour without a time window (for example "added to cart" with no period).
+- Each time window belongs to the behaviour it modifies: "son 30 günde sepete ekleyen ama son 90 günde alışveriş yapmayan" is last_cart_add within_days 30 AND last_purchase not_within_days 90. Convert weeks to 7 days, months to 30 days, a year to 365 days.
+- "more than N" means gte N+1; "at least N" means gte N.
 - Never invent conditions that the brief does not ask for.`
 
 const contentSystemPrompt = `You write SMS and email copy in Turkish for an e-commerce campaign.
