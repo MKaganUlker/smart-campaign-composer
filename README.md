@@ -19,7 +19,7 @@ docker compose up --build
 - Metrikler (Prometheus metin biçimi): http://localhost:8080/metrics
 - Mock sağlayıcı sayaçları: http://localhost:8081/stats (benzersiz teslimat, tekilleştirilen tekrar istek, kanal başına 1 saniyelik penceredeki en yüksek istek sayısı)
 
-`.env` gerekmez. `ANTHROPIC_API_KEY` yoksa mock LLM ile uçtan uca çalışır. İlk açılışta veritabanı şeması kurulur ve 5000 kullanıcı seed edilir. Sıfırdan başlamak için `docker compose down -v`.
+`.env` gerekmez. `ANTHROPIC_API_KEY` yoksa mock LLM ile uçtan uca çalışır; arayüzün sağ üstünde hangi LLM'in çalıştığı (`mock` ya da Claude model adı) görünür. İlk açılışta veritabanı şeması kurulur ve 5000 kullanıcı seed edilir. Sıfırdan başlamak için `docker compose down -v`.
 
 ### Gerçek Claude ile çalıştırma
 
@@ -69,9 +69,9 @@ Testlerin kanıtladıkları (hepsi `backend/*_test.go` içinde):
 
 ### Eval
 
-`backend/evals/cases.json` 16 örnek brief içerir: 7'si için beklenen kural, 9'u için beklenen hata (desteklenmeyen alan, belirsiz istek, "herkese", prompt injection, bilinmeyen şehir). `TestEval` her brief'i gerçek akıştan geçirir (istem, JSON çözme, doğrulama, tamir turu) ve başarılı kurallar için üretilen metnin sınırlara uyduğunu da kontrol eder.
+`backend/evals/cases.json` 27 örnek brief içerir: 11'i için beklenen kural (iki farklı süre, "2 hafta", "bir ay", "5'ten fazla" gibi), 16'sı için beklenen hata (desteklenmeyen alan, hariç tutma, "veya", belirsiz istek, süresi davranışa bağlanamayan brief, "herkese", prompt injection, sistemde olmayan şehir). Hata vakalarının bir kısmı, kullanıcıya gösterilen mesajın neyi söylemesi gerektiğini de kontrol eder (ör. "Trabzon" şehrinin adını anması). `TestEval` her brief'i gerçek akıştan geçirir (istem, JSON çözme, doğrulama, tamir turu) ve başarılı kurallar için üretilen metnin sınırlara uyduğunu da kontrol eder.
 
-**Dürüst not:** `make test` içinde eval mock LLM ile çalışır. Mock, anahtar kelime tabanlı küçük bir kural kümesidir ve bu ifadeler göz önünde tutularak yazıldı. Bu yüzden mock ile 16/16 sonucu, Claude'un kalitesini değil, mock'un kendi kurallarının ve backend doğrulamasının beklenen cevaplarla uyuştuğunu gösterir. Modelin gerçek başarısını ölçmek için:
+**Dürüst not:** `make test` içinde eval mock LLM ile çalışır. Mock, anahtar kelime tabanlı küçük bir kural kümesidir ve bu ifadeler göz önünde tutularak yazıldı. Bu yüzden mock ile 27/27 sonucu, Claude'un kalitesini değil, mock'un kendi kurallarının ve backend doğrulamasının beklenen cevaplarla uyuştuğunu gösterir. Modelin gerçek başarısını ölçmek için:
 
 ```bash
 ANTHROPIC_API_KEY=... make eval-claude
@@ -120,7 +120,8 @@ queued ──claim (lease)──▶ sending ──200──▶ sent
 
 - Hem kitle hem metin için LLM'den **tek bir JSON nesnesi** istenir. Cevap katı çözülür (bilinmeyen anahtar = hata).
 - **Kitle kuralı**, AND ile bağlı koşullardan oluşur ve beyaz listeye göre doğrulanır: alanlar `city`, `last_cart_add`, `last_purchase`, `total_orders`, `total_spent`; her alanın izinli operatörleri ve değer aralıkları vardır; şehir adları veritabanındaki şehirlerle eşleşmek zorundadır. SQL'deki sütun adları koddaki sabit haritadan gelir, değerler bind parametresidir. LLM metni SQL'e hiç girmez.
-- Model `unsupported` ya da `ambiguous` diyebilir (ör. yaş, cinsiyet, kategori; kitle tanımı yok; zaman aralığı yok; "herkese"). Bu cevaplar tamir edilmeden kullanıcıya 422 ve açıklama olarak döner. Boş kural (tüm kullanıcılar) her durumda reddedilir.
+- Model `unsupported` ya da `ambiguous` diyebilir (ör. yaş, cinsiyet, kategori, iade; hariç tutma; "veya"; listede olmayan şehir; kitle tanımı yok; zaman aralığı yok; "herkese"). İstem, brief'in ifade edilemeyen bir parçası varsa o parçayı atıp daha geniş bir kitle döndürmek yerine `unsupported` demesini açıkça ister. Bu cevaplar tamir edilmeden kullanıcıya 422 ve açıklama olarak döner. Boş kural (tüm kullanıcılar) her durumda reddedilir.
+- **Mock LLM** aynı ilkeyle çalışır: tanıdığı her ifadeyi (şehir, süre, sepet, alışveriş, sipariş sayısı, harcama, indirim oranı) metinden "tüketir"; geriye anlamadığı bir sayı ya da hiçbir davranışa bağlanamayan bir süre kalırsa kitle üretmek yerine durur. Her davranış kendinden önce yazılan süreyi alır ("son 30 günde sepete ekleyen ama son 90 günde alışveriş yapmayan").
 - Geçersiz cevap (JSON değil, beyaz liste dışı, sınırı aşan metin) **bir kez** doğrulayıcının hata mesajıyla modele geri gönderilir. İkinci cevap da geçersizse kitle için anlaşılır bir hata, metin için ise sorunlarıyla birlikte düzenlenebilir taslak döner; onay düğmesi sorunlar düzelene kadar kapalıdır.
 - Brief güvenilmeyen girdidir: `<brief>` etiketleri arasında verilir, istem içindeki talimatların izlenmemesini söyler; asıl koruma yine backend doğrulamasıdır. Boş, 2000 karakterden uzun ya da geçerli UTF-8 olmayan brief reddedilir.
 - **Uzunluk:** SMS ≤160, e-posta konusu ≤80 karakter, **kişiselleştirmeden sonra**. Onayda her değişken kitledeki en uzun değeriyle (en uzun ad, soyad, şehir) doldurularak ölçülür; gönderimde de gerçek metin tekrar ölçülür. Arayüzdeki sayaç aynı en kötü durumu gösterir. Karakter = Unicode karakter ("ş" bir karakter).
@@ -132,6 +133,7 @@ queued ──claim (lease)──▶ sending ──200──▶ sent
 |---|---|---|
 | POST | `/api/campaigns` | `{"brief": "..."}` → kural, özet, kitle sayıları (toplam, SMS izinli, e-posta izinli). Desteklenmeyen/belirsiz brief: 422 |
 | GET | `/api/campaigns` | Son kampanyalar |
+| GET | `/api/info` | Çalışan LLM: `{"llm": "mock"}` ya da `{"llm": "claude:<model>"}` |
 | GET | `/api/campaigns/{id}` | Kampanya, kitle, değişkenlerin en uzun değerleri, kanal başına canlı durum |
 | POST | `/api/campaigns/{id}/generate` | SSE: `delta`, `retry`, `done`, `error` |
 | POST | `/api/campaigns/{id}/approve` | Son (düzenlenmiş) içerik; idempotent, tekrar çağrı `already_approved: true` |
@@ -146,7 +148,7 @@ Mock sağlayıcı: `POST /send` (`Idempotency-Key` başlığı zorunlu), `GET /s
 ## Bilinen sınırlamalar
 
 - **Gerçek Claude ile hiç çalıştırılmadı.** Ne uygulama yolu ne `make eval-claude` denendi; istemlerin gerçek modelde verdiği sonuç bilinmiyor. İstemci kodu yalnız sahte bir Messages API sunucusuna karşı test edildi.
-- **Mock LLM** yalnız birkaç Türkçe kalıbı anlar; eval'in mock ile geçmesi Claude hakkında bir şey söylemez (yukarıya bakın).
+- **Mock LLM** yalnız birkaç Türkçe kalıbı anlar; tanımadığı ifadelerde kitle üretmek yerine durur, bu yüzden makul ama farklı yazılmış brief'leri de reddedebilir. Eval'in mock ile geçmesi Claude hakkında bir şey söylemez (yukarıya bakın).
 - Kitle kuralı yalnız AND destekler; OR, hariç tutma ve ürün/kategori bazlı kriterler yok.
 - SMS uzunluğu Unicode karakter olarak sayılır. Gerçek operatörlerdeki GSM-7/UCS-2 segment kuralları (Türkçe karakterle 70 karakterlik segmentler) modellenmedi.
 - Hız sınırı, ağ gecikmesindeki oynamaya karşı %5 payla uygulanır; 100/s ayarında efektif hız ~95/s'dir. Sınır gönderim anında garanti edilir; sağlayıcının saydığı varış anları testte ölçülmüştür ama ağ koşullarına bağlıdır.

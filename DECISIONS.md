@@ -84,7 +84,8 @@ Bu belge, kodu yazan Claude Code oturumunda verilen kararları; bakılan alterna
 ## 14. Mock LLM ve eval
 
 - **Karar:** Mock LLM anahtar kelime tabanlı; Claude'a sorulan JSON biçiminde cevap verir, böylece istem dışındaki bütün akış (çözme, doğrulama, tamir, stream) testte gerçek kodla çalışır. Eval seti `backend/evals/cases.json`; `make test` içinde mock ile, `make eval-claude` ile gerçek modelle çalışır.
-- **Neden:** Testler anahtarsız çalışmalı. Mock'un eval'i geçmesi modelin kalitesini kanıtlamaz; bu README'de açıkça yazıyor. Tamir döngüsü ve kötü model davranışı (uydurma alan, `sql` anahtarı, JSON olmayan cevap) ayrıca senaryolu sahte LLM ile test edildi.
+- **Neden:** Testler anahtarsız çalışmalı. Mock'un eval'i geçmesi modelin kalitesini kanıtlamaz; bu README'de açıkça yazıyor.
+- **Ek karar (bağımsız denemeden sonra):** İlk mock, tanımadığı parçaları sessizce atıyordu: "İstanbul dışındaki" için `city = İstanbul`, "3 kez iade" için bütün İstanbul, iki farklı süre için tek süre. Bu, case'in en çok kaçınılması gereken hatası (uydurma, daha geniş kitle). Mock artık tanıdığı ifadeleri metinden çıkarır ve geriye anlamadığı bir sayı ya da davranışa bağlanamayan bir süre kalırsa durur; hariç tutma, "veya" ve listede olmayan şehir için ayrı ve anlaşılır mesaj verir. Alternatif olarak mock'u daha "akıllı" yapmak (her ifadeyi anlamaya çalışmak) düşünüldü; ama mock'un görevi gerçek modelin yerine geçmek değil, akışı anahtarsız çalıştırmak. Emin olmadığında reddetmek, yanlış kişiye mesaj göndermekten ucuz. Aynı kurallar Claude istemine de açıkça yazıldı. Tamir döngüsü ve kötü model davranışı (uydurma alan, `sql` anahtarı, JSON olmayan cevap) ayrıca senaryolu sahte LLM ile test edildi.
 
 ## 15. Model ve istek ayarları
 
