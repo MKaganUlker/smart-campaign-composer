@@ -30,7 +30,9 @@ docker compose up --build
 
 API servisi açılışta hangi LLM'i kullandığını loglar (`LLM: mock` ya da `LLM: claude:claude-opus-5-6`). Model `ANTHROPIC_MODEL` ile değiştirilebilir.
 
-**Bu yol denenmedi.** Geliştirme ortamında API anahtarı yoktu; `llm_claude.go` resmî Go SDK'sı ile derleniyor ama gerçek bir Claude çağrısı hiç yapılmadı. İstemlerin gerçek modelde iyi sonuç verdiği de ölçülmedi (aşağıdaki Eval bölümüne bakın).
+**Gerçek Claude ile denenmedi.** Geliştirme ortamında API anahtarı yoktu; gerçek bir Claude çağrısı hiç yapılmadı ve istemlerin gerçek modelde iyi sonuç verdiği ölçülmedi (aşağıdaki Eval bölümüne bakın).
+
+Doğrulanan kısım: `llm_claude_test.go`, Claude istemcisini (resmî Go SDK) Messages API'nin stream biçimini taklit eden yerel bir sunucuya karşı çalıştırır. İsteğin model, system istemi, `effort`, `stream` alanlarıyla gittiği, text delta'larının arayüze aktarıldığı ve tamir turunda doğrulayıcı hatasının modele geri gönderildiği bu testle kanıtlanır. Sahte sunucunun cevap biçimi elle yazıldı; gerçek API ile uyumu ve kimlik doğrulaması (SDK 2.27 anahtarı `Authorization: Bearer` başlığıyla gönderdi) gerçek bir çağrıyla doğrulanmadı.
 
 ## Testler
 
@@ -143,7 +145,7 @@ Mock sağlayıcı: `POST /send` (`Idempotency-Key` başlığı zorunlu), `GET /s
 
 ## Bilinen sınırlamalar
 
-- **Gerçek Claude ile hiç çalıştırılmadı.** Ne uygulama yolu ne `make eval-claude` denendi; istemlerin gerçek modelde verdiği sonuç bilinmiyor.
+- **Gerçek Claude ile hiç çalıştırılmadı.** Ne uygulama yolu ne `make eval-claude` denendi; istemlerin gerçek modelde verdiği sonuç bilinmiyor. İstemci kodu yalnız sahte bir Messages API sunucusuna karşı test edildi.
 - **Mock LLM** yalnız birkaç Türkçe kalıbı anlar; eval'in mock ile geçmesi Claude hakkında bir şey söylemez (yukarıya bakın).
 - Kitle kuralı yalnız AND destekler; OR, hariç tutma ve ürün/kategori bazlı kriterler yok.
 - SMS uzunluğu Unicode karakter olarak sayılır. Gerçek operatörlerdeki GSM-7/UCS-2 segment kuralları (Türkçe karakterle 70 karakterlik segmentler) modellenmedi.
