@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
+	"reflect"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -87,8 +91,7 @@ func (s *server) createCampaign(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Brief string `json:"brief"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		writeError(w, http.StatusBadRequest, "Geçersiz istek gövdesi.")
+	if !decodeBody(w, r, &in) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
@@ -102,12 +105,12 @@ func (s *server) createCampaign(w http.ResponseWriter, r *http.Request) {
 	err = s.db.QueryRow(ctx, `INSERT INTO campaigns (brief, rule, summary) VALUES ($1, $2, $3) RETURNING id`,
 		in.Brief, ruleJSON, summary).Scan(&id)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	c, err := s.loadCampaign(ctx, id)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, c)
@@ -132,7 +135,7 @@ func (s *server) handleLLMError(w http.ResponseWriter, err error) bool {
 func (s *server) listCampaigns(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.Query(r.Context(), `SELECT id, brief, status, created_at FROM campaigns ORDER BY id DESC LIMIT 50`)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	type item struct {
@@ -147,7 +150,7 @@ func (s *server) listCampaigns(w http.ResponseWriter, r *http.Request) {
 		return it, row.Scan(&it.ID, &it.Brief, &it.Status, &it.CreatedAt)
 	})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, list)
@@ -163,7 +166,7 @@ func (s *server) getCampaign(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Kampanya bulunamadı.")
 		return
 	} else if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, c)
@@ -240,7 +243,8 @@ func (s *server) generate(w http.ResponseWriter, r *http.Request) {
 	_, err = s.db.Exec(ctx, `UPDATE campaigns SET sms_text = $2, email_subject = $3, email_body = $4
 		WHERE id = $1 AND status = 'draft'`, id, content.SMS, content.EmailSubject, content.EmailBody)
 	if err != nil {
-		send("error", map[string]string{"error": err.Error()})
+		log.Printf("save content: %v", err)
+		send("error", map[string]string{"error": "İçerik kaydedilemedi."})
 		return
 	}
 	send("done", map[string]any{"content": content, "issues": issues})
@@ -265,6 +269,42 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
+// serverError logs the real error and gives the client a generic message, so
+// database details never reach the browser.
+func serverError(w http.ResponseWriter, err error) {
+	log.Printf("internal error: %v", err)
+	writeError(w, http.StatusInternalServerError, "Sunucu hatası. Lütfen tekrar deneyin.")
+}
+
+// decodeBody reads a JSON body into v (a pointer to a struct of strings) and
+// answers 400 itself if the body is unusable. The bytes are checked before
+// decoding because encoding/json silently turns invalid UTF-8 into U+FFFD
+// ("\xddstanbul" would become "?stanbul" and the city would be lost). NUL is
+// checked after decoding because it arrives as the escape \u0000, and
+// PostgreSQL cannot store it in text.
+func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	switch {
+	case err != nil:
+		writeError(w, http.StatusBadRequest, "İstek gövdesi okunamadı ya da 1 MB'tan büyük.")
+		return false
+	case !utf8.Valid(b):
+		writeError(w, http.StatusBadRequest, "İstek gövdesi geçerli UTF-8 değil. Metni UTF-8 olarak gönderin.")
+		return false
+	case json.Unmarshal(b, v) != nil:
+		writeError(w, http.StatusBadRequest, "Geçersiz istek gövdesi.")
+		return false
+	}
+	fields := reflect.ValueOf(v).Elem()
+	for i := range fields.NumField() {
+		if f := fields.Field(i); f.Kind() == reflect.String && strings.ContainsRune(f.String(), 0) {
+			writeError(w, http.StatusBadRequest, "Metin NUL (\\u0000) karakteri içeremez.")
+			return false
+		}
+	}
+	return true
+}
+
 // approve validates the final (possibly edited) content and enqueues one
 // message per consenting user and channel. It is idempotent: the campaign row
 // is locked, only a draft can become approved, and messages has a UNIQUE
@@ -276,14 +316,13 @@ func (s *server) approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var content Content
-	if err := json.NewDecoder(r.Body).Decode(&content); err != nil {
-		writeError(w, http.StatusBadRequest, "Geçersiz istek gövdesi.")
+	if !decodeBody(w, r, &content) {
 		return
 	}
 	ctx := r.Context()
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -295,7 +334,7 @@ func (s *server) approve(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Kampanya bulunamadı.")
 		return
 	} else if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	already := status != "draft"
@@ -303,12 +342,12 @@ func (s *server) approve(w http.ResponseWriter, r *http.Request) {
 		var rule Rule
 		json.Unmarshal(ruleJSON, &rule)
 		if rule, err = validateRule(rule); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			serverError(w, err)
 			return
 		}
 		maxLen, err := variableMaxLengths(ctx, tx, rule)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			serverError(w, err)
 			return
 		}
 		if issues := validateContent(content, maxLen); len(issues) > 0 {
@@ -323,7 +362,7 @@ func (s *server) approve(w http.ResponseWriter, r *http.Request) {
 			sms_text = $2, email_subject = $3, email_body = $4 WHERE id = $1`,
 			id, content.SMS, content.EmailSubject, content.EmailBody)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			serverError(w, err)
 			return
 		}
 		where, args := rule.where(1)
@@ -334,18 +373,18 @@ func (s *server) approve(w http.ResponseWriter, r *http.Request) {
 				SELECT $1, id, '`+ch+`' FROM users WHERE `+ch+`_opt_in AND `+where+`
 				ON CONFLICT (campaign_id, user_id, channel) DO NOTHING`, append([]any{id}, args...)...)
 			if err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
+				serverError(w, err)
 				return
 			}
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	c, err := s.loadCampaign(ctx, id)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"already_approved": already, "campaign": c})

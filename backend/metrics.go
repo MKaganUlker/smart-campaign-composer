@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -63,7 +64,8 @@ func (s *server) metrics(w http.ResponseWriter, r *http.Request) {
 	b.WriteString("# HELP scc_messages Messages by channel and status.\n# TYPE scc_messages gauge\n")
 	rows, err := s.db.Query(ctx, `SELECT channel, status, count(*) FROM messages GROUP BY 1, 2 ORDER BY 1, 2`)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		log.Printf("metrics: %v", err)
+		http.Error(w, "metrics unavailable", http.StatusInternalServerError)
 		return
 	}
 	for rows.Next() {

@@ -74,3 +74,27 @@ func TestInfoTellsWhichLLMIsUsed(t *testing.T) {
 		t.Fatalf("got %d %v", rec.Code, out)
 	}
 }
+
+// Bodies are checked before JSON decoding: Go's decoder silently turns
+// invalid UTF-8 into U+FFFD, and PostgreSQL rejects NUL with a raw error.
+func TestBadBytesInBodyAre400AndNoRawDatabaseError(t *testing.T) {
+	_, h := testServer(t)
+	_, created := doJSON(t, h, "POST", "/api/campaigns", map[string]string{"brief": exampleBrief})
+	approvePath := fmt.Sprintf("/api/campaigns/%d/approve", int(created["id"].(float64)))
+	cases := []struct{ path, body string }{
+		{"/api/campaigns", "{\"brief\":\"son 30 gunde alisveris yapan \xddstanbul kullanicilari\"}"},
+		{"/api/campaigns", `{"brief":"Ankara kullanıcıları\u0000"}`},
+		{approvePath, `{"sms":"Merhaba\u0000","email_subject":"Konu","email_body":"Metin"}`},
+		{approvePath, "{\"sms\":\"Merhaba \xff\",\"email_subject\":\"Konu\",\"email_body\":\"Metin\"}"},
+	}
+	for _, c := range cases {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("POST", c.path, strings.NewReader(c.body)))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s %q: status %d, want 400: %s", c.path, c.body, rec.Code, rec.Body)
+		}
+		if strings.Contains(rec.Body.String(), "SQLSTATE") {
+			t.Errorf("raw database error leaked: %s", rec.Body)
+		}
+	}
+}
