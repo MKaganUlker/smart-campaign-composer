@@ -54,6 +54,10 @@ var (
 	reNoBuy    = regexp.MustCompile(`(?:alisveris yapma|satin alma|siparis verme)(?:yan|mis)`)
 	reBuy      = regexp.MustCompile(`alisveris yapan|alisveris yapmis|satin alan|siparis veren`)
 	reCart     = regexp.MustCompile(`sepet`)
+	reNoCart   = regexp.MustCompile(`ekleme(?:yen|mis)`) // "sepete ... eklemeyen"
+	// Negations left after the recognised phrases are removed. Endings like
+	// "-mayın" (kaçırmayın) are imperatives in the message, not audience filters.
+	reNegation = regexp.MustCompile(`\b(?:olmayan|olmamis|degil)|\S+(?:mayan|meyen|mamis|memis)`)
 	reNumber   = regexp.MustCompile(`\d+(?: \S+){0,2}`)
 	reOr       = regexp.MustCompile(` (?:veya|ya da|yahut) `)
 	reExclude  = regexp.MustCompile(`disinda|haric`)
@@ -201,11 +205,17 @@ func mockSegment(brief string) map[string]any {
 		if idx == nil {
 			continue
 		}
+		if b.field == "last_cart_add" && consume(reNoCart) != nil {
+			b.op = "not_within_days"
+		}
 		days := windowFor(idx[0][0])
 		if days == 0 {
 			return noWindow
 		}
 		conds = append(conds, Condition{b.field, b.op, days})
+	}
+	if m := reNegation.FindString(work); m != "" {
+		return reject("unsupported", fmt.Sprintf("Brief'teki %q olumsuzluğu bilinen bir koşula karşılık gelmiyor. Ters bir kitle seçmemek için durduruldu; hariç tutma desteklenmiyor, kitleyi dahil edilecek kişilerle tanımlayın.", strings.TrimSpace(m)))
 	}
 	for i := range windows {
 		if !used[i] {

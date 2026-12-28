@@ -233,5 +233,55 @@
   "brief": "Trabzon'daki kullanıcılara özel indirim gönder.",
   "expect_error": "city not in the data",
   "error_contains": "Trabzon"
+ },
+ {
+  "brief": "Adana'da sepetine son 10 günde ürün eklemeyenlere mesaj gönder.",
+  "conditions": [
+   {
+    "field": "city",
+    "op": "eq",
+    "value": "Adana"
+   },
+   {
+    "field": "last_cart_add",
+    "op": "not_within_days",
+    "value": 10
+   }
+  ]
+ },
+ {
+  "brief": "Son 7 günde alışveriş yapan Ankara kullanıcılarına \"bu fırsatı kaçırmayın\" diye kısa bir mesaj gönder.",
+  "conditions": [
+   {
+    "field": "city",
+    "op": "eq",
+    "value": "Ankara"
+   },
+   {
+    "field": "last_purchase",
+    "op": "within_days",
+    "value": 7
+   }
+  ]
+ },
+ {
+  "brief": "Ankara'da olmayan kullanıcılara indirim gönder.",
+  "expect_error": "negation the rule cannot express",
+  "error_contains": "olumsuz"
+ },
+ {
+  "brief": "İzmirli olmayanlara mesaj at.",
+  "expect_error": "negation the rule cannot express",
+  "error_contains": "olumsuz"
+ },
+ {
+  "brief": "Son 30 günde alışveriş yapan, İstanbul'da yaşamayan kullanıcılara mesaj at.",
+  "expect_error": "negation the rule cannot express",
+  "error_contains": "olumsuz"
+ },
+ {
+  "brief": "Bursa'daki kullanıcılardan son 30 günde sepete ekleyenlere değil, alışveriş yapanlara mesaj at.",
+  "expect_error": "negation the rule cannot express",
+  "error_contains": "olumsuz"
  }
 ]
