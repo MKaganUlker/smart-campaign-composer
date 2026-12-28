@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS campaigns (
 	id            BIGSERIAL PRIMARY KEY,
 	brief         TEXT NOT NULL,
 	rule          JSONB NOT NULL,
+	summary       TEXT NOT NULL DEFAULT '',
 	status        TEXT NOT NULL DEFAULT 'draft', -- draft | approved
 	sms_text      TEXT NOT NULL DEFAULT '',
 	email_subject TEXT NOT NULL DEFAULT '',
@@ -149,7 +150,7 @@ func seed(ctx context.Context, conn *pgx.Conn, n int) error {
 		}
 		rows = append(rows, []any{
 			first, last,
-			fmt.Sprintf("%s.%s%d@example.test", asciiLower(first), asciiLower(last), i),
+			fmt.Sprintf("%s.%s%d@example.test", strings.ReplaceAll(asciiLower(first), " ", ""), asciiLower(last), i),
 			fmt.Sprintf("+90555%07d", i),
 			cities[r.Intn(len(cities))],
 			r.Float64() < 0.7, // sms opt-in
@@ -166,6 +167,6 @@ func seed(ctx context.Context, conn *pgx.Conn, n int) error {
 
 func asciiLower(s string) string {
 	s = strings.NewReplacer("ı", "i", "İ", "i", "ş", "s", "Ş", "s", "ğ", "g", "Ğ", "g", "ü", "u", "Ü", "u",
-		"ö", "o", "Ö", "o", "ç", "c", "Ç", "c", " ", "").Replace(s)
+		"ö", "o", "Ö", "o", "ç", "c", "Ç", "c", "â", "a").Replace(s)
 	return strings.ToLower(s)
 }

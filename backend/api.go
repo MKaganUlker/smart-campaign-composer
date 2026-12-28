@@ -3,16 +3,20 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type server struct {
-	db *pgxpool.Pool
+	db  *pgxpool.Pool
+	llm LLM
 }
 
 func runAPI(ctx context.Context) {
@@ -20,7 +24,9 @@ func runAPI(ctx context.Context) {
 	if err != nil {
 		log.Fatal(err)
 	}
-	s := &server{db: db}
+	llm, name := newLLM()
+	log.Printf("LLM: %s", name)
+	s := &server{db: db, llm: llm}
 	addr := ":" + env("PORT", "8080")
 	log.Printf("api listening on %s", addr)
 	log.Fatal(http.ListenAndServe(addr, s.routes(env("WEB_DIR", "./web"))))
@@ -29,8 +35,13 @@ func runAPI(ctx context.Context) {
 func (s *server) routes(webDir string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
-	if _, err := os.Stat(webDir); err == nil {
-		mux.Handle("/", http.FileServer(http.Dir(webDir)))
+	mux.HandleFunc("POST /api/campaigns", s.createCampaign)
+	mux.HandleFunc("GET /api/campaigns", s.listCampaigns)
+	mux.HandleFunc("GET /api/campaigns/{id}", s.getCampaign)
+	if webDir != "" {
+		if _, err := os.Stat(webDir); err == nil {
+			mux.Handle("/", http.FileServer(http.Dir(webDir)))
+		}
 	}
 	return mux
 }
@@ -44,6 +55,134 @@ func (s *server) health(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "database": "ok"})
+}
+
+type Campaign struct {
+	ID         int64      `json:"id"`
+	Brief      string     `json:"brief"`
+	Rule       Rule       `json:"rule"`
+	Summary    string     `json:"summary"`
+	Status     string     `json:"status"`
+	Content    Content    `json:"content"`
+	Audience   Audience   `json:"audience"`
+	CreatedAt  time.Time  `json:"created_at"`
+	ApprovedAt *time.Time `json:"approved_at"`
+}
+
+// createCampaign: brief -> LLM rule -> validated rule -> audience count -> draft.
+func (s *server) createCampaign(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Brief string `json:"brief"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, "Geçersiz istek gövdesi.")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	rule, summary, err := generateSegment(ctx, s.llm, in.Brief)
+	if !s.handleLLMError(w, err) {
+		return
+	}
+	ruleJSON, _ := json.Marshal(rule)
+	var id int64
+	err = s.db.QueryRow(ctx, `INSERT INTO campaigns (brief, rule, summary) VALUES ($1, $2, $3) RETURNING id`,
+		in.Brief, ruleJSON, summary).Scan(&id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c, err := s.loadCampaign(ctx, id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, c)
+}
+
+// handleLLMError writes the response for a failed LLM step and reports
+// whether the caller may continue.
+func (s *server) handleLLMError(w http.ResponseWriter, err error) bool {
+	var be *BriefError
+	switch {
+	case err == nil:
+		return true
+	case errors.As(err, &be):
+		writeError(w, http.StatusUnprocessableEntity, be.Msg)
+	default:
+		log.Printf("llm error: %v", err)
+		writeError(w, http.StatusBadGateway, "LLM servisine ulaşılamadı: "+err.Error())
+	}
+	return false
+}
+
+func (s *server) listCampaigns(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.db.Query(r.Context(), `SELECT id, brief, status, created_at FROM campaigns ORDER BY id DESC LIMIT 50`)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	type item struct {
+		ID        int64     `json:"id"`
+		Brief     string    `json:"brief"`
+		Status    string    `json:"status"`
+		CreatedAt time.Time `json:"created_at"`
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (item, error) {
+		var it item
+		return it, row.Scan(&it.ID, &it.Brief, &it.Status, &it.CreatedAt)
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *server) getCampaign(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	c, err := s.loadCampaign(r.Context(), id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "Kampanya bulunamadı.")
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+func (s *server) loadCampaign(ctx context.Context, id int64) (Campaign, error) {
+	var c Campaign
+	var ruleJSON []byte
+	err := s.db.QueryRow(ctx, `SELECT id, brief, rule, summary, status, sms_text, email_subject, email_body, created_at, approved_at
+		FROM campaigns WHERE id = $1`, id).Scan(&c.ID, &c.Brief, &ruleJSON, &c.Summary, &c.Status,
+		&c.Content.SMS, &c.Content.EmailSubject, &c.Content.EmailBody, &c.CreatedAt, &c.ApprovedAt)
+	if err != nil {
+		return c, err
+	}
+	if err := json.Unmarshal(ruleJSON, &c.Rule); err != nil {
+		return c, err
+	}
+	// Stored rules were validated on the way in; validating again restores
+	// Go types (JSON numbers come back as float64) and guards against edits.
+	if c.Rule, err = validateRule(c.Rule); err != nil {
+		return c, err
+	}
+	c.Audience, err = countAudience(ctx, s.db, c.Rule)
+	return c, err
+}
+
+func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Geçersiz kampanya id.")
+		return 0, false
+	}
+	return id, true
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
