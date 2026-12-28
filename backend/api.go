@@ -50,6 +50,7 @@ func (s *server) routes(webDir string) http.Handler {
 	mux.HandleFunc("GET /api/campaigns/{id}", s.getCampaign)
 	mux.HandleFunc("POST /api/campaigns/{id}/generate", s.generate)
 	mux.HandleFunc("POST /api/campaigns/{id}/approve", s.approve)
+	mux.HandleFunc("POST /api/campaigns/{id}/retry-failed", s.retryFailed)
 	if webDir != "" {
 		if _, err := os.Stat(webDir); err == nil {
 			mux.Handle("/", http.FileServer(http.Dir(webDir)))
@@ -388,4 +389,37 @@ func (s *server) approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"already_approved": already, "campaign": c})
+}
+
+// retryFailed puts the failed messages of an approved campaign back in the
+// queue, for example after a provider outage used up all attempts. Nothing
+// else changes: the worker uses the same idempotency key, reads consent again
+// and goes through the shared rate limiter. Only rows that are failed right
+// now are touched, so a second click finds nothing to do.
+func (s *server) retryFailed(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var status string
+	err := s.db.QueryRow(r.Context(), `SELECT status FROM campaigns WHERE id = $1`, id).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "Kampanya bulunamadı.")
+		return
+	} else if err != nil {
+		serverError(w, err)
+		return
+	}
+	if status != "approved" {
+		writeError(w, http.StatusConflict, "Yalnız onaylanmış bir kampanyanın mesajları yeniden gönderilebilir.")
+		return
+	}
+	tag, err := s.db.Exec(r.Context(), `UPDATE messages
+		SET status = 'queued', next_attempt_at = now(), retry_from = attempts, last_error = ''
+		WHERE campaign_id = $1 AND status = 'failed'`, id)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int64{"requeued": tag.RowsAffected()})
 }

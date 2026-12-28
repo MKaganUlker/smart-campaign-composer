@@ -64,6 +64,10 @@ CREATE TABLE IF NOT EXISTS messages (
 -- maybe_delivered: some attempt timed out or lost the connection after the
 -- request was sent, so the provider may have accepted it.
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS maybe_delivered BOOLEAN NOT NULL DEFAULT false;
+-- retry_from: value of attempts when failed messages were last put back in
+-- the queue by hand; the attempt limit counts from here. attempts itself
+-- keeps growing because it is also the fencing token (see worker.record).
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS retry_from INT NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS messages_pending ON messages (channel, next_attempt_at)
 	WHERE status IN ('queued', 'sending');
 

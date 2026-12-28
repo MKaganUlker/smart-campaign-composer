@@ -381,3 +381,65 @@ func TestUnreachableProviderIsNotMaybeDelivered(t *testing.T) {
 		t.Fatalf("got %+v", *stats["sms"])
 	}
 }
+
+// After a long provider outage every message can end as failed. Resending
+// puts only failed rows back in the queue; they keep their idempotency key,
+// get a fresh attempt budget, and consent is read again before sending.
+func TestRetryFailedRequeuesOnlyFailedMessages(t *testing.T) {
+	s, h := testServer(t)
+	ctx := context.Background()
+	id := createTestCampaign(t, h)
+	path := fmt.Sprintf("/api/campaigns/%d/retry-failed", id)
+	if rec, _ := doJSON(t, h, "POST", path, nil); rec.Code != http.StatusConflict {
+		t.Fatalf("retry on a draft: status %d, want 409", rec.Code)
+	}
+	doJSON(t, h, "POST", fmt.Sprintf("/api/campaigns/%d/approve", id), goodContent)
+
+	outage := true
+	var mu sync.Mutex
+	p := NewProvider(1)
+	p.Script = func(key string, attempt int) Fault {
+		mu.Lock()
+		defer mu.Unlock()
+		if outage || attempt == 3 { // the first attempt after resending fails once more
+			return Fault{Status: 500}
+		}
+		return Fault{}
+	}
+	url := startProvider(t, p)
+	w := testWorker(s.db, url)
+	w.MaxAttempts = 2
+	runUntilDone(t, s.db, int64(id), 20*time.Second, w)
+	before := statusCounts(t, s.db, int64(id))
+	if before["failed"] == 0 || before["sent"] != 0 {
+		t.Fatalf("expected everything failed, got %v", before)
+	}
+
+	// One recipient withdraws SMS consent during the outage.
+	var withdrawn int64
+	s.db.QueryRow(ctx, `SELECT min(user_id) FROM messages WHERE campaign_id = $1 AND channel = 'sms'`, id).Scan(&withdrawn)
+	s.db.Exec(ctx, `UPDATE users SET sms_opt_in = false WHERE id = $1`, withdrawn)
+
+	rec, out := doJSON(t, h, "POST", path, nil)
+	if rec.Code != http.StatusOK || int(out["requeued"].(float64)) != before["failed"] {
+		t.Fatalf("first retry: %d %s", rec.Code, rec.Body)
+	}
+	if _, out := doJSON(t, h, "POST", path, nil); int(out["requeued"].(float64)) != 0 {
+		t.Fatalf("second click must not requeue again: %v", out)
+	}
+
+	mu.Lock()
+	outage = false
+	mu.Unlock()
+	runUntilDone(t, s.db, int64(id), 20*time.Second, testWorker(s.db, url), w)
+	after := statusCounts(t, s.db, int64(id))
+	if after["sent"] != before["failed"]-1 || after["skipped"] != 1 || after["failed"] != 0 {
+		t.Fatalf("after retry: %v (before %v)", after, before)
+	}
+	assertEachRecipientOnce(t, p)
+	for _, d := range p.Deliveries() {
+		if !strings.HasPrefix(d.Key, fmt.Sprintf("campaign-%d-user-", id)) {
+			t.Fatalf("unexpected idempotency key %q", d.Key)
+		}
+	}
+}

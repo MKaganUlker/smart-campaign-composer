@@ -105,7 +105,8 @@ func (w *Worker) Run(ctx context.Context) {
 type claimed struct {
 	ID, CampaignID, UserID int64
 	Channel                string
-	Attempt                int
+	Attempt                int // attempts so far, including this one; the fencing token
+	Tries                  int // attempts since approval or the last manual resend
 }
 
 // idempotencyKey is the same for every attempt of a message, by any worker.
@@ -128,8 +129,8 @@ func (w *Worker) claim(ctx context.Context, channel string) (claimed, bool, erro
 			ORDER BY next_attempt_at, id
 			LIMIT 1
 			FOR UPDATE SKIP LOCKED)
-		RETURNING id, campaign_id, user_id, attempts`,
-		channel, w.Lease.Seconds()).Scan(&m.ID, &m.CampaignID, &m.UserID, &m.Attempt)
+		RETURNING id, campaign_id, user_id, attempts, attempts - retry_from`,
+		channel, w.Lease.Seconds()).Scan(&m.ID, &m.CampaignID, &m.UserID, &m.Attempt, &m.Tries)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return m, false, nil
 	}
@@ -254,11 +255,11 @@ func (w *Worker) record(ctx context.Context, m claimed, res sendResult) error {
 	case res.skipped:
 		_, err = w.db.Exec(ctx, `UPDATE messages SET status = 'skipped', locked_until = NULL, last_error = $3
 			WHERE id = $1 AND attempts = $2`, m.ID, m.Attempt, res.err)
-	case res.permanent || m.Attempt >= w.MaxAttempts:
+	case res.permanent || m.Tries >= w.MaxAttempts:
 		_, err = w.db.Exec(ctx, `UPDATE messages SET status = 'failed', locked_until = NULL, last_error = $3,
 			maybe_delivered = maybe_delivered OR $4 WHERE id = $1 AND attempts = $2`, m.ID, m.Attempt, res.err, res.uncertain)
 	default:
-		delay := w.backoff(m.Attempt)
+		delay := w.backoff(m.Tries)
 		if res.retryAfter != nil {
 			delay = *res.retryAfter
 		}
