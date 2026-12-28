@@ -36,6 +36,7 @@ func runAPI(ctx context.Context) {
 func (s *server) routes(webDir string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
+	mux.HandleFunc("GET /metrics", s.metrics)
 	mux.HandleFunc("POST /api/campaigns", s.createCampaign)
 	mux.HandleFunc("GET /api/campaigns", s.listCampaigns)
 	mux.HandleFunc("GET /api/campaigns/{id}", s.getCampaign)
@@ -71,8 +72,10 @@ type Campaign struct {
 	// Longest value of each personalisation variable in the audience; the UI
 	// uses it to show the same worst-case length the backend enforces.
 	MaxLengths map[string]int `json:"max_lengths"`
-	CreatedAt  time.Time      `json:"created_at"`
-	ApprovedAt *time.Time     `json:"approved_at"`
+	// Live delivery state per channel (empty until approved).
+	Stats      map[string]*ChannelStats `json:"stats"`
+	CreatedAt  time.Time                `json:"created_at"`
+	ApprovedAt *time.Time               `json:"approved_at"`
 }
 
 // createCampaign: brief -> LLM rule -> validated rule -> audience count -> draft.
@@ -181,7 +184,10 @@ func (s *server) loadCampaign(ctx context.Context, id int64) (Campaign, error) {
 	if c.Audience, err = countAudience(ctx, s.db, c.Rule); err != nil {
 		return c, err
 	}
-	c.MaxLengths, err = variableMaxLengths(ctx, s.db, c.Rule)
+	if c.MaxLengths, err = variableMaxLengths(ctx, s.db, c.Rule); err != nil {
+		return c, err
+	}
+	c.Stats, err = campaignStats(ctx, s.db, c.ID)
 	return c, err
 }
 

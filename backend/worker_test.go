@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -299,4 +300,24 @@ func TestRandomFaultsStillDeliverEachMessageOnce(t *testing.T) {
 		}
 	}
 	t.Logf("statuses=%v provider=%+v", got, p.Stats())
+}
+
+func TestStatsAndMetricsReflectDelivery(t *testing.T) {
+	s, h := testServer(t)
+	id := createTestCampaign(t, h)
+	doJSON(t, h, "POST", fmt.Sprintf("/api/campaigns/%d/approve", id), goodContent)
+	p := NewProvider(1)
+	runUntilDone(t, s.db, int64(id), 20*time.Second, testWorker(s.db, startProvider(t, p)))
+
+	_, c := doJSON(t, h, "GET", fmt.Sprintf("/api/campaigns/%d", id), nil)
+	sms := c["stats"].(map[string]any)["sms"].(map[string]any)
+	if int(sms["sent"].(float64)) != int(c["audience"].(map[string]any)["sms"].(float64)) {
+		t.Fatalf("stats %v audience %v", c["stats"], c["audience"])
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	want := fmt.Sprintf(`scc_messages{channel="sms",status="sent"} %d`, int(sms["sent"].(float64)))
+	if !strings.Contains(rec.Body.String(), want) || !strings.Contains(rec.Body.String(), "scc_llm_requests_total") {
+		t.Fatalf("metrics missing %q:\n%s", want, rec.Body)
+	}
 }

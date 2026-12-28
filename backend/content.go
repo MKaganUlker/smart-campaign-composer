@@ -104,6 +104,7 @@ func generateContent(ctx context.Context, llm LLM, brief string, rule Rule, maxL
 		}
 		answer, err := llm.Complete(ctx, req, func(text string) { emit("delta", text) })
 		if err != nil {
+			countLLM("content", "error")
 			return Content{}, nil, fmt.Errorf("llm: %w", err)
 		}
 		c = Content{}
@@ -113,8 +114,10 @@ func generateContent(ctx context.Context, llm LLM, brief string, rule Rule, maxL
 			issues = validateContent(c, maxLen)
 		}
 		if len(issues) == 0 {
+			countLLM("content", "ok")
 			return c, issues, nil
 		}
+		countLLM("content", "invalid_output")
 		req.Previous, req.Feedback = answer, strings.Join(issues, " ")
 	}
 	return c, issues, nil

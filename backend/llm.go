@@ -95,6 +95,7 @@ func generateSegment(ctx context.Context, llm LLM, brief string) (Rule, string, 
 	for attempt := 0; attempt < llmAttempts; attempt++ {
 		answer, err := llm.Complete(ctx, req, nil)
 		if err != nil {
+			countLLM("segment", "error")
 			return Rule{}, "", fmt.Errorf("llm: %w", err)
 		}
 		var out struct {
@@ -114,10 +115,12 @@ func generateSegment(ctx context.Context, llm LLM, brief string) (Rule, string, 
 				if reason == "" {
 					reason = "Brief'ten güvenilir bir kitle çıkarılamadı."
 				}
+				countLLM("segment", "rejected")
 				return Rule{}, "", &BriefError{Msg: reason}
 			case "ok":
 				rule, err := validateRule(Rule{Conditions: out.Conditions})
 				if err == nil {
+					countLLM("segment", "ok")
 					return rule, strings.TrimSpace(out.Summary), nil
 				}
 				lastErr = err
@@ -125,6 +128,7 @@ func generateSegment(ctx context.Context, llm LLM, brief string) (Rule, string, 
 				lastErr = fmt.Errorf("bilinmeyen status %q", out.Status)
 			}
 		}
+		countLLM("segment", "invalid_output")
 		req.Previous, req.Feedback = answer, lastErr.Error()
 	}
 	return Rule{}, "", &BriefError{Msg: "Model geçerli bir kitle kuralı üretemedi: " + lastErr.Error()}
