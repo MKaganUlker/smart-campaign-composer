@@ -96,9 +96,11 @@ onMounted(() => {
       <span :class="['counter', { over: subjectLength > LIMITS.email_subject }]">{{ subjectLength }} / {{ LIMITS.email_subject }}</span>
     </label>
     <input v-model="content.email_subject" :readonly="streaming" />
+    <p class="preview" v-if="content.email_subject">Önizleme: {{ preview(content.email_subject) }}</p>
 
     <label>E-posta gövdesi</label>
     <textarea v-model="content.email_body" rows="7" :readonly="streaming" />
+    <div class="preview body" v-if="content.email_body">Önizleme:<br />{{ preview(content.email_body) }}</div>
 
     <p class="muted">Sayaçlar, bu kitledeki en uzun ad, soyad ve şehirle kişiselleştirme sonrası uzunluğu gösterir.
       Değişkenler: <code v-pre>{{first_name}}</code> <code v-pre>{{last_name}}</code> <code v-pre>{{city}}</code></p>

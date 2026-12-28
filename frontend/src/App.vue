@@ -39,9 +39,12 @@ onMounted(async () => {
     <aside>
       <button class="secondary wide" @click="campaign = null">+ Yeni kampanya</button>
       <ul>
-        <li v-for="c in campaigns" :key="c.id" :class="{ active: campaign?.id === c.id }" @click="open(c.id)">
-          <span :class="['badge', c.status]">{{ c.status === 'draft' ? 'taslak' : 'onaylı' }}</span>
-          #{{ c.id }} {{ c.brief }}
+        <li v-for="c in campaigns" :key="c.id">
+          <button :class="['item', { active: campaign?.id === c.id }]" :aria-current="campaign?.id === c.id"
+                  :title="c.brief" @click="open(c.id)">
+            <span :class="['badge', c.status]">{{ c.status === 'draft' ? 'taslak' : 'onaylı' }}</span>
+            #{{ c.id }} {{ c.brief }}
+          </button>
         </li>
       </ul>
     </aside>
@@ -77,10 +80,13 @@ header { display: flex; gap: 16px; align-items: baseline; padding: 14px 24px; ba
 header h1 { font-size: 18px; margin: 0; }
 .llm { margin-left: auto; font-size: 12px; padding: 2px 8px; border-radius: 4px; background: #12b76a33; }
 .llm.mock { background: #fdb02233; }
-.layout { display: grid; grid-template-columns: 280px 1fr; gap: 20px; padding: 20px 24px; max-width: 1200px; }
+.layout { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 20px; padding: 20px 24px; max-width: 1200px; }
+aside { min-width: 0; }
 aside ul { list-style: none; padding: 0; margin: 12px 0; }
-aside li { padding: 8px; border-radius: 6px; cursor: pointer; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-aside li:hover, aside li.active { background: #e3e7ee; }
+aside button.item { display: block; width: 100%; text-align: left; background: none; color: inherit; padding: 8px;
+  font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+aside button.item:hover, aside button.item.active { background: #e3e7ee; }
+button:focus-visible { outline: 2px solid #3056d3; outline-offset: 2px; }
 main { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .card { background: #fff; border-radius: 10px; padding: 18px 20px; box-shadow: 0 1px 3px #0001; }
 .card h2 { font-size: 16px; margin: 0 0 8px; }
@@ -100,6 +106,7 @@ p.error { padding-left: 12px; }
 .counter { font-weight: normal; color: #6b7385; }
 .counter.over { color: #b42318; font-weight: 700; }
 .preview { font-size: 13px; color: #4a5568; margin: -4px 0 8px; overflow-wrap: anywhere; }
+.preview.body { white-space: pre-line; background: #f5f6f8; border-radius: 6px; padding: 8px 10px; }
 .brief { font-style: italic; color: #4a5568; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { background: #e8eefc; color: #23409a; padding: 4px 10px; border-radius: 999px; font-size: 13px; }
@@ -116,4 +123,11 @@ p.error { padding-left: 12px; }
 .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; }
 .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; }
 code { background: #eef0f4; padding: 1px 4px; border-radius: 4px; }
+@media (max-width: 700px) {
+  header { flex-wrap: wrap; padding: 12px 16px; }
+  .layout { grid-template-columns: minmax(0, 1fr); padding: 12px; gap: 12px; }
+  aside ul { max-height: 160px; overflow-y: auto; }
+  .numbers { gap: 16px; flex-wrap: wrap; }
+  .row { flex-wrap: wrap; }
+}
 </style>
