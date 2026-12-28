@@ -26,3 +26,5 @@ Aşağıdaki kayıtta benim yazdığım bir mesaj yok.
 
 - `53aabd7a-c0e9-4063-aaa1-2ff247f2b204.jsonl`: geliştirme oturumunun tamamı (ilk sürüm ve iki düzeltme turu).
   Maskelenenler: e-posta adresi, Windows kullanıcı yolu, Claude hesap ve kuruluş kimlikleri.
+- `09cecb03-11b9-407e-b86b-4a4ab6ed0b1c.jsonl`: bağımsız uçtan uca test oturumu. Uygulamanın ayrı bir oturumda test edilmesini ben istedim;
+  görev metnini yine hazırlık alanımdaki Claude oturumu yazdı. Bu oturum kodu değiştirmedi, yalnız rapor yazdı. Maskeleme aynıdır.
