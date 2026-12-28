@@ -131,23 +131,24 @@ func mockSegment(brief string) map[string]any {
 	return map[string]any{"status": "ok", "summary": "Mock LLM tarafından brief'ten çıkarılan kitle", "conditions": conds}
 }
 
-func mockContent(brief string) map[string]string {
+// Content (not a map) keeps the JSON key order sms, subject, body while streaming.
+func mockContent(brief string) Content {
 	text := asciiLower(brief)
 	offer := "sana özel fırsatlar"
 	if m := reDiscount.FindStringSubmatch(brief); m != nil {
 		offer = "%" + m[1] + m[2] + " indirim"
 	}
 	if strings.Contains(text, "sepet") {
-		return map[string]string{
-			"sms":           "Merhaba {{first_name}}, sepetindeki ürünler seni bekliyor! Bugün " + offer + " seni bekliyor, kaçırma.",
-			"email_subject": "{{first_name}}, sepetin seni bekliyor: " + offer,
-			"email_body": "Merhaba {{first_name}},\n\nSepetine eklediğin ürünler hâlâ seni bekliyor. " +
+		return Content{
+			SMS:          "Merhaba {{first_name}}, sepetindeki ürünler seni bekliyor! Bugün " + offer + " seni bekliyor, kaçırma.",
+			EmailSubject: "{{first_name}}, sepetin seni bekliyor: " + offer,
+			EmailBody: "Merhaba {{first_name}},\n\nSepetine eklediğin ürünler hâlâ seni bekliyor. " +
 				"Alışverişini tamamlarsan " + offer + " senin.\n\nSevgiler,\nEkip",
 		}
 	}
-	return map[string]string{
-		"sms":           "Merhaba {{first_name}}, " + offer + " seni bekliyor! Fırsatı kaçırma.",
-		"email_subject": "{{first_name}}, " + offer + " seni bekliyor",
-		"email_body":    "Merhaba {{first_name}},\n\n" + offer + " seni bekliyor. Fırsatı kaçırma.\n\nSevgiler,\nEkip",
+	return Content{
+		SMS:          "Merhaba {{first_name}}, " + offer + " seni bekliyor! Fırsatı kaçırma.",
+		EmailSubject: "{{first_name}}, " + offer + " seni bekliyor",
+		EmailBody:    "Merhaba {{first_name}},\n\n" + offer + " seni bekliyor. Fırsatı kaçırma.\n\nSevgiler,\nEkip",
 	}
 }
