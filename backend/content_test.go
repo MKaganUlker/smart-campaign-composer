@@ -57,7 +57,7 @@ func TestRenderFillsVariables(t *testing.T) {
 
 func TestMockContentForExampleBriefIsValid(t *testing.T) {
 	var deltas strings.Builder
-	c, issues, err := generateContent(context.Background(), mockLLM{}, exampleBrief, Rule{}, longNames,
+	c, issues, err := generateContent(context.Background(), mockLLM{}, exampleBrief, longNames,
 		func(event, text string) {
 			if event == "delta" {
 				deltas.WriteString(text)
@@ -76,7 +76,7 @@ func TestContentGetsOneRepairRoundWhenTooLong(t *testing.T) {
 	good := `{"sms":"Kısa SMS {{first_name}}","email_subject":"Konu","email_body":"Gövde"}`
 	llm := &scriptedLLM{answers: []string{long, good}}
 	var events []string
-	c, issues, err := generateContent(context.Background(), llm, "brief", Rule{}, longNames,
+	c, issues, err := generateContent(context.Background(), llm, "brief", longNames,
 		func(event, text string) { events = append(events, event) })
 	if err != nil || len(issues) != 0 || c.SMS != "Kısa SMS {{first_name}}" {
 		t.Fatalf("c=%+v issues=%v err=%v", c, issues, err)

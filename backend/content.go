@@ -83,7 +83,7 @@ func variableMaxLengths(ctx context.Context, db querier, rule Rule) (map[string]
 // when the answer is rejected and a repair round starts. If the repaired
 // answer still has problems, it is returned together with the issues so the
 // marketer can fix it by hand; approval is blocked until they are fixed.
-func generateContent(ctx context.Context, llm LLM, brief string, rule Rule, maxLen map[string]int,
+func generateContent(ctx context.Context, llm LLM, brief string, maxLen map[string]int,
 	emit func(event, text string)) (Content, []string, error) {
 	brief, err := checkBrief(brief)
 	if err != nil {
@@ -94,7 +94,6 @@ func generateContent(ctx context.Context, llm LLM, brief string, rule Rule, maxL
 		System: contentSystemPrompt,
 		User:   "<brief>\n" + brief + "\n</brief>",
 		Brief:  brief,
-		Rule:   rule,
 	}
 	var c Content
 	var issues []string

@@ -25,7 +25,6 @@ type LLMRequest struct {
 	System string
 	User   string
 	Brief  string // raw brief, only used by the mock
-	Rule   Rule   // only used by the mock for content
 	// Set on the repair attempt: the rejected answer and why it was rejected.
 	Previous string
 	Feedback string
@@ -165,7 +164,7 @@ func parseJSONAnswer(answer string, v any) error {
 
 // newLLM picks real Claude when an API key is configured, the mock otherwise.
 func newLLM() (LLM, string) {
-	if key := env("ANTHROPIC_API_KEY", ""); key != "" && env("LLM_MODE", "") != "mock" {
+	if key := env("ANTHROPIC_API_KEY", ""); key != "" {
 		model := env("ANTHROPIC_MODEL", "claude-opus-5-6")
 		return newClaudeLLM(key, model), "claude:" + model
 	}

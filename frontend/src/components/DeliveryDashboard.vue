@@ -29,8 +29,8 @@ async function poll() {
 }
 
 onMounted(() => {
+  timer = setInterval(poll, 1000) // before the first poll, so poll() can stop it
   poll()
-  timer = setInterval(poll, 1000)
 })
 onUnmounted(() => clearInterval(timer))
 </script>

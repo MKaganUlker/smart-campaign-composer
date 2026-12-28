@@ -137,7 +137,8 @@ func (s *server) listCampaigns(w http.ResponseWriter, r *http.Request) {
 		Status    string    `json:"status"`
 		CreatedAt time.Time `json:"created_at"`
 	}
-	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (item, error) {
+	list := []item{} // encode an empty list as [], not null
+	list, err = pgx.AppendRows(list, rows, func(row pgx.CollectableRow) (item, error) {
 		var it item
 		return it, row.Scan(&it.ID, &it.Brief, &it.Status, &it.CreatedAt)
 	})
@@ -222,7 +223,7 @@ func (s *server) generate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	content, issues, err := generateContent(ctx, s.llm, c.Brief, c.Rule, c.MaxLengths,
+	content, issues, err := generateContent(ctx, s.llm, c.Brief, c.MaxLengths,
 		func(event, text string) { send(event, map[string]string{"text": text}) })
 	if err != nil {
 		var be *BriefError

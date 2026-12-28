@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -128,7 +129,7 @@ func (w *Worker) claim(ctx context.Context, channel string) (claimed, bool, erro
 			FOR UPDATE SKIP LOCKED)
 		RETURNING id, campaign_id, user_id, attempts`,
 		channel, w.Lease.Seconds()).Scan(&m.ID, &m.CampaignID, &m.UserID, &m.Attempt)
-	if err == pgx.ErrNoRows {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return m, false, nil
 	}
 	return m, err == nil, err

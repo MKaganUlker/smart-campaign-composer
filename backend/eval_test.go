@@ -60,7 +60,7 @@ func TestEval(t *testing.T) {
 			want, _ := validateRule(Rule{Conditions: c.Conditions})
 			if ruleKey(rule) != ruleKey(want) {
 				problem = fmt.Sprintf("rule mismatch\n  got  %s\n  want %s", ruleKey(rule), ruleKey(want))
-			} else if content, issues, err := generateContent(ctx, llm, c.Brief, rule,
+			} else if content, issues, err := generateContent(ctx, llm, c.Brief,
 				map[string]int{"first_name": 20, "last_name": 15, "city": 9}, func(string, string) {}); err != nil || len(issues) > 0 {
 				problem = fmt.Sprintf("content: err=%v issues=%v content=%+v", err, issues, content)
 			}
